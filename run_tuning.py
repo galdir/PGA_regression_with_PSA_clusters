@@ -35,69 +35,8 @@ import pandas as pd
 from sklearn.model_selection import GroupShuffleSplit
 
 import config
-from data_loader import load_pga_data, load_psa_data, get_common_records
-from preprocessing import split_train_test_by_earthquake, create_features, remove_outliers
-from clustering import split_psa_columns, calculate_psa_means, generate_clusters, add_clusters
+from data_preparation import prepare_data
 from modeling import get_preprocessor, tune_random_forest, tune_xgboost, tune_dnn
-
-def prepare_data(cluster_col=None):
-    """
-    Executa o pipeline de dados inicial necessário para obter os conjuntos 
-    de treino limpos para a etapa de tuning.
-    """
-    print("Carregando e preparando os dados...")
-    df_pga = load_pga_data(config.RAW_EARTHQUAKES_PGA_PATH)
-    df_psa = load_psa_data(config.RAW_EARTHQUAKES_PSA_PATH)
-    
-    df_pga_common = get_common_records(df_pga, df_psa)
-    df_pga_common = create_features(df_pga_common)
-    
-    df_train, df_test = split_train_test_by_earthquake(
-        df_pga_common, 
-        test_size=0.2, 
-        random_state=config.RANDOM_STATE
-    )
-    
-    df_train_clean = remove_outliers(
-        df_train, 
-        features=config.OUTLIER_FEATURES, 
-        n_neighbors=200
-    )
-    
-    if cluster_col and cluster_col != 'none':
-        print(f"Processando e adicionando a feature de cluster: {cluster_col}...")
-        train_ids = df_train['earthquake_id'].unique()
-        test_ids = df_test['earthquake_id'].unique()
-        
-        df_psa_train, df_psa_test = split_psa_columns(df_psa, train_ids, test_ids)
-        
-        train_means = calculate_psa_means(df_psa_train)
-        test_means = calculate_psa_means(df_psa_test)
-        
-        cluster_mapping = {
-            'clusters_spectral_coefs': 'spectral_coefs',
-            'clusters_spectral_means': 'spectral_means',
-            'clusters_spectral_horiz_means': 'spectral_horiz_means',
-            'clusters_spectral_vert_means': 'spectral_vert_means'
-        }
-        mean_key = cluster_mapping[cluster_col]
-        k_val = config.OPTIMAL_K_VALUES.get(mean_key, 4)
-        
-        clusters_dict = generate_clusters(
-            train_means[mean_key], test_means[mean_key], k=k_val, random_state=config.RANDOM_STATE
-        )
-        df_train_clean, lost_train = add_clusters(df_train_clean, clusters_dict, cluster_col)
-        df_test, lost_test = add_clusters(df_test, clusters_dict, cluster_col)
-        
-        if lost_train or lost_test:
-            print(f"Aviso: {len(lost_train)} estações órfãs (sem cluster) no treino e {len(lost_test)} no teste para {cluster_col}.")
-            if lost_train: print(f"  - Órfãs no Treino (serão removidas): {lost_train}")
-            if lost_test: print(f"  - Órfãs no Teste: {lost_test}")
-
-        if lost_train:
-            df_train_clean = df_train_clean.dropna(subset=[cluster_col])
-            
-    return df_train_clean, df_test
 
 def main():
     parser = argparse.ArgumentParser(description="Executa a busca de hiperparâmetros por modelo.")

@@ -11,3 +11,7 @@ python run_cluster_analysis.py
 python run_tuning.py --model rf --cluster clusters_spectral_coefs
 
 python .\main.py
+
+## Shared data preparation interface
+
+The shared `prepare_data` entry point lives in [`data_preparation.py`](data_preparation.py) and runs independently of modeling/training modules. See the module docstring in [`data_preparation.py`](data_preparation.py) for the canonical usage guide, prerequisites, and details on the transitory legacy adapter (`prepare_legacy_data`).
