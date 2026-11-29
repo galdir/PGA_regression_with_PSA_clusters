@@ -1,6 +1,10 @@
 # Caminhos dos dados locais
 RAW_EARTHQUAKES_PGA_PATH = 'earthquakes_pga.csv'
 RAW_EARTHQUAKES_PSA_PATH = 'earthquakes_psa_earthquakeid.csv'
+PSA_PUBLICATIONS_DIR = 'publicacoes_psa'
+PSA_PUBLICATION_VERSION = 'v0005'
+DEFAULT_PSA_V2_DIR = 'publicacoes_psa/v0005'
+ANALYSIS_MAGNITUDE_COLUMN = 'gcmt_mw'
 
 # Flags de controle de execução
 LOAD_TRAINED_MODELS = False
@@ -23,6 +27,22 @@ MODEL_NUM_FEATURES = [
 
 # Features usadas na detecção de Outliers (Inclui o Target e as mesmas features do modelo)
 OUTLIER_FEATURES = MODEL_NUM_FEATURES + ['peak_ground_acceleration']
+
+# Features Numéricas para Modelagem no contrato v2 (usa gcmt_mw como magnitude da análise)
+V2_MODEL_NUM_FEATURES = [
+    ANALYSIS_MAGNITUDE_COLUMN, 'calculated_epicentral_distance', 'depth',
+    'log_incidence_angle', 'calculated_hypocentral_distance',
+    'source_off_shore'
+]
+
+# Atributos brutos exigidos antes da engenharia de atributos no contrato v2
+V2_REQUIRED_RAW_FEATURES = [
+    'calculated_epicentral_distance',
+    'depth',
+    'calculated_incidence_angle',
+    'calculated_hypocentral_distance',
+    'source_off_shore',
+]
 
 CLUSTER_COLUMNS = [
     'clusters_spectral_coefs', 'clusters_spectral_means', 

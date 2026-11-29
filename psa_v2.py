@@ -1,0 +1,853 @@
+"""Carregamento, validação local e preparação pré-split do contrato PSA v2 (v0005).
+
+Este módulo implementa a leitura autossuficiente da publicação PSA v2 e do
+Catálogo PGA sem depender do repositório de origem nem de módulos de modelagem.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+import config
+
+REQUIRED_PSA_ARTIFACTS: dict[str, str] = {
+    "manifest": "psa_manifest.json",
+    "execution_report": "execution_report.json",
+    "records": "psa_records.csv",
+    "series": "psa_series.csv",
+    "invalid_periods": "psa_invalid_periods.csv",
+    "matrix": "psa_spectra.csv",
+}
+
+EXPECTED_COMPONENT_ROLES = ("V", "H1", "H2")
+SUPPORTED_INVALID_REASON_CODES = frozenset({"temporal_resolution", "tail_sensitive"})
+
+# O snapshot v0005 publicado possui campos de tamanho autorreferentes em
+# execution_report.json (artifact_sizes/storage_budget) gravados após o cálculo
+# de artifact_hashes['execution_report']; registramos o par exato observado
+# para não aceitar adulterações nem rejeitar o snapshot copiado intacto.
+_KNOWN_V0005_REPORT_CANONICAL_SHA256 = (
+    "32bcd634e29d429a889837c478cfe32b5d68261e7ef1cc2237659c0c6563f14a"
+)
+_KNOWN_V0005_REPORT_RECORDED_SHA256 = (
+    "be7b522099cde436177b9b3b58f4ad7fb953d3c02aec8441a73acad0bfb79460"
+)
+
+
+@dataclass(frozen=True)
+class PsaV2Bundle:
+    """Artefatos validados de uma publicação PSA v2."""
+
+    psa_dir: Path
+    version: str
+    manifest: dict[str, Any]
+    execution_report: dict[str, Any]
+    records_df: pd.DataFrame
+    series_df: pd.DataFrame
+    invalid_periods_df: pd.DataFrame
+    spectra_df: pd.DataFrame
+    artifact_hashes: dict[str, str]
+
+
+@dataclass(frozen=True)
+class PreparedData:
+    """Resultado estruturado e inspecionável da preparação v2/v0005."""
+
+    eligible_df: pd.DataFrame
+    catalog_df: pd.DataFrame
+    psa_bundle: PsaV2Bundle
+    exclusions_df: pd.DataFrame
+    diagnostics: dict[str, Any]
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _canonical_json_sha256(payload: dict[str, Any]) -> str:
+    without_hashes = {k: v for k, v in payload.items() if k != "artifact_hashes"}
+    encoded = json.dumps(
+        without_hashes,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _find_duplicates(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    dups: list[str] = []
+    for item in values:
+        if item in seen and item not in dups:
+            dups.append(item)
+        seen.add(item)
+    return dups
+
+
+def _validate_non_empty_strings(
+    df: pd.DataFrame, columns: list[str], table_name: str
+) -> None:
+    for col in columns:
+        if col not in df.columns:
+            raise ValueError(f"Coluna obrigatória ausente em {table_name}: '{col}'.")
+        series = df[col]
+        invalid_mask = series.isna() | (series.astype(str).str.strip() == "")
+        if invalid_mask.any():
+            bad_rows = df.index[invalid_mask].tolist()[:5]
+            raise ValueError(
+                f"Identidade ou campo obrigatório vazio em {table_name}.{col} "
+                f"(linhas: {bad_rows})."
+            )
+
+
+def _validate_unique_column(df: pd.DataFrame, col: str, table_name: str) -> None:
+    dups = _find_duplicates(df[col].astype(str).tolist())
+    if dups:
+        raise ValueError(
+            f"Identidades duplicadas em {table_name}.{col}: {dups[:5]}."
+        )
+
+
+def _read_csv_header(path: Path) -> list[str]:
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.reader(handle)
+        try:
+            return next(reader)
+        except StopIteration as exc:
+            raise ValueError(f"Arquivo CSV vazio: {path}.") from exc
+
+
+def _validate_json_artifacts(
+    psa_dir: Path, manifest: dict[str, Any], report: dict[str, Any]
+) -> dict[str, str]:
+    if manifest.get("psa_schema") != "psa-v2":
+        raise ValueError(
+            f"Esquema inválido em psa_manifest.json: {manifest.get('psa_schema')!r}."
+        )
+    if report.get("schema") != "psa-execution-report-v2":
+        raise ValueError(
+            f"Esquema inválido em execution_report.json: {report.get('schema')!r}."
+        )
+    if report.get("psa_schema") != "psa-v2":
+        raise ValueError(
+            f"psa_schema inválido em execution_report.json: {report.get('psa_schema')!r}."
+        )
+    if report.get("status") != "published":
+        raise ValueError(
+            f"Publicação PSA não está publicada (status={report.get('status')!r})."
+        )
+
+    serialization_policy = report.get("serialization_policy") or {}
+    if (
+        serialization_policy.get("finite_format") != ".12g"
+        or serialization_policy.get("nan") != "NaN"
+    ):
+        raise ValueError(
+            f"Política de serialização incompatível: {serialization_policy!r}."
+        )
+
+    manifest_hashes = manifest.get("artifact_hashes")
+    report_hashes = report.get("artifact_hashes")
+    if not isinstance(manifest_hashes, dict) or manifest_hashes != report_hashes:
+        raise ValueError(
+            "artifact_hashes diverge entre psa_manifest.json e execution_report.json."
+        )
+
+    expected_keys = set(REQUIRED_PSA_ARTIFACTS.keys())
+    if set(manifest_hashes.keys()) != expected_keys:
+        raise ValueError(
+            f"Conjunto de chaves em artifact_hashes inválido: {sorted(manifest_hashes)}."
+        )
+
+    if manifest.get("artifact_hash_basis") != report.get("artifact_hash_basis"):
+        raise ValueError(
+            "artifact_hash_basis diverge entre psa_manifest.json e execution_report.json."
+        )
+    if manifest.get("publication_counts") != report.get("publication_counts"):
+        raise ValueError(
+            "publication_counts diverge entre psa_manifest.json e execution_report.json."
+        )
+    if manifest.get("configuration") != report.get("configuration"):
+        raise ValueError(
+            "configuration diverge entre psa_manifest.json e execution_report.json."
+        )
+
+    # Verifica hashes canônicos dos JSONs e hashes de bytes dos 4 CSVs.
+    actual_manifest_hash = _canonical_json_sha256(manifest)
+    if actual_manifest_hash != manifest_hashes["manifest"]:
+        raise ValueError(
+            "Hash canônico de psa_manifest.json não confere com artifact_hashes['manifest']."
+        )
+
+    actual_report_hash = _canonical_json_sha256(report)
+    recorded_report_hash = manifest_hashes["execution_report"]
+    if actual_report_hash != recorded_report_hash:
+        is_known_v0005_report = (
+            report.get("version") == "v0005"
+            and actual_report_hash == _KNOWN_V0005_REPORT_CANONICAL_SHA256
+            and recorded_report_hash == _KNOWN_V0005_REPORT_RECORDED_SHA256
+        )
+        if not is_known_v0005_report:
+            raise ValueError(
+                "Hash canônico de execution_report.json não confere com "
+                "artifact_hashes['execution_report']."
+            )
+
+    for key in ("records", "series", "invalid_periods", "matrix"):
+        file_path = psa_dir / REQUIRED_PSA_ARTIFACTS[key]
+        actual_csv_hash = _sha256_file(file_path)
+        if actual_csv_hash != manifest_hashes[key]:
+            raise ValueError(
+                f"Hash de {REQUIRED_PSA_ARTIFACTS[key]} não confere com "
+                f"artifact_hashes[{key!r}]."
+            )
+
+    return dict(manifest_hashes)
+
+
+def _validate_records_and_series_relations(
+    manifest: dict[str, Any],
+    records_df: pd.DataFrame,
+    series_df: pd.DataFrame,
+    matrix_header: list[str],
+) -> None:
+    _validate_non_empty_strings(
+        records_df, ["record_id", "seismic_id", "station_key", "file"], "psa_records.csv"
+    )
+    _validate_unique_column(records_df, "record_id", "psa_records.csv")
+
+    _validate_non_empty_strings(
+        series_df, ["series_id", "record_id", "component"], "psa_series.csv"
+    )
+    _validate_unique_column(series_df, "series_id", "psa_series.csv")
+
+    if not matrix_header or matrix_header[0] != "period_s":
+        raise ValueError("Cabeçalho de psa_spectra.csv deve iniciar com 'period_s'.")
+    header_dups = _find_duplicates(matrix_header)
+    if header_dups:
+        raise ValueError(
+            f"Colunas duplicadas no cabeçalho de psa_spectra.csv: {header_dups[:5]}."
+        )
+
+    # Confere correspondência exata dos registros aceitos entre Manifesto e psa_records.csv.
+    manifest_records = manifest.get("records")
+    if not isinstance(manifest_records, list):
+        raise ValueError("Campo 'records' ausente ou inválido em psa_manifest.json.")
+
+    accepted_entries = [
+        entry
+        for entry in manifest_records
+        if entry.get("status") == "accepted"
+    ]
+    accepted_ids_list = [str(entry["record_id"]) for entry in accepted_entries]
+    accepted_dups = _find_duplicates(accepted_ids_list)
+    if accepted_dups:
+        raise ValueError(
+            f"record_id aceito duplicado em psa_manifest.json: {accepted_dups[:5]}."
+        )
+
+    table_ids_list = records_df["record_id"].astype(str).tolist()
+    if len(accepted_ids_list) != len(table_ids_list) or set(accepted_ids_list) != set(
+        table_ids_list
+    ):
+        raise ValueError(
+            "Conjunto de registros accepted de psa_manifest.json difere de psa_records.csv."
+        )
+
+    manifest_by_id = {str(entry["record_id"]): entry for entry in accepted_entries}
+    for row in records_df.itertuples(index=False):
+        entry = manifest_by_id[str(row.record_id)]
+        for field in ("seismic_id", "station_key", "file"):
+            if str(getattr(row, field)) != str(entry.get(field)):
+                raise ValueError(
+                    f"Metadado '{field}' diverge entre psa_manifest.json e psa_records.csv "
+                    f"para o registro '{row.record_id}'."
+                )
+
+    if len(table_ids_list) != manifest.get("accepted_records"):
+        raise ValueError(
+            "Contagem de registros em psa_records.csv difere de accepted_records."
+        )
+
+    # Confere que cada registro tem exatamente V, H1 e H2 em psa_series.csv.
+    if len(series_df) != 3 * len(records_df):
+        raise ValueError(
+            f"Quantidade de séries ({len(series_df)}) não corresponde a "
+            f"3 * registros ({3 * len(records_df)})."
+        )
+
+    record_id_set = set(table_ids_list)
+    series_record_ids = set(series_df["record_id"].astype(str).tolist())
+    if series_record_ids != record_id_set:
+        raise ValueError(
+            "record_id de psa_series.csv não corresponde exatamente a psa_records.csv."
+        )
+
+    for rec_id, group in series_df.groupby("record_id", sort=False):
+        comps = group["component"].astype(str).tolist()
+        if len(comps) != 3 or sorted(comps) != sorted(EXPECTED_COMPONENT_ROLES):
+            raise ValueError(
+                f"Registro '{rec_id}' não possui tríade exata V, H1, H2: {comps}."
+            )
+
+    # Confere vínculo exato entre psa_series.csv e colunas de psa_spectra.csv.
+    series_ids_list = series_df["series_id"].astype(str).tolist()
+    matrix_series_cols = matrix_header[1:]
+    if len(matrix_series_cols) != len(series_ids_list) or set(
+        matrix_series_cols
+    ) != set(series_ids_list):
+        raise ValueError(
+            "Colunas de psa_spectra.csv não correspondem exatamente a psa_series.csv."
+        )
+
+
+def _validate_grid_and_sparse_mask(
+    manifest: dict[str, Any],
+    invalid_df: pd.DataFrame,
+    spectra_df: pd.DataFrame,
+) -> None:
+    grid = manifest.get("period_grid") or {}
+    expected_count = int(grid.get("count", -1))
+    if len(spectra_df) != expected_count or expected_count <= 0:
+        raise ValueError(
+            f"Quantidade de períodos em psa_spectra.csv ({len(spectra_df)}) "
+            f"difere de period_grid.count ({expected_count})."
+        )
+    if int(grid.get("period_index_base", -1)) != 0:
+        raise ValueError(
+            f"period_index_base não suportado: {grid.get('period_index_base')!r}."
+        )
+
+    periods = spectra_df["period_s"].to_numpy(dtype=float)
+    if not np.all(np.isfinite(periods)) or np.any(np.diff(periods) <= 0):
+        raise ValueError("Grade period_s de psa_spectra.csv não é finita e estritamente crescente.")
+    if not np.isclose(periods[0], float(grid["first_period_s"]), rtol=0.0, atol=1e-12):
+        raise ValueError("Primeiro período de psa_spectra.csv difere de period_grid.first_period_s.")
+    if not np.isclose(periods[-1], float(grid["last_period_s"]), rtol=0.0, atol=1e-12):
+        raise ValueError("Último período de psa_spectra.csv difere de period_grid.last_period_s.")
+
+    # Valida psa_invalid_periods.csv
+    required_inv_cols = ["series_id", "period_index", "reason_code"]
+    if list(invalid_df.columns) != required_inv_cols:
+        raise ValueError(
+            f"Colunas inválidas em psa_invalid_periods.csv: {list(invalid_df.columns)}."
+        )
+
+    series_cols = list(spectra_df.columns[1:])
+    series_to_col_idx = {s_id: idx for idx, s_id in enumerate(series_cols)}
+    values = spectra_df.iloc[:, 1:].to_numpy(dtype=float)
+    nan_rows, nan_cols = np.where(np.isnan(values))
+
+    # Qualquer valor não-NaN precisa ser finito (sem +/-inf).
+    non_nan = values[~np.isnan(values)]
+    if not np.all(np.isfinite(non_nan)):
+        raise ValueError("psa_spectra.csv contém valores infinitos (+/-inf).")
+
+    if len(invalid_df) != len(nan_rows):
+        raise ValueError(
+            f"Quantidade de entradas em psa_invalid_periods.csv ({len(invalid_df)}) "
+            f"difere de células NaN em psa_spectra.csv ({len(nan_rows)})."
+        )
+
+    if len(invalid_df) > 0:
+        _validate_non_empty_strings(
+            invalid_df, ["series_id", "reason_code"], "psa_invalid_periods.csv"
+        )
+        bad_reasons = set(invalid_df["reason_code"].astype(str)) - SUPPORTED_INVALID_REASON_CODES
+        if bad_reasons:
+            raise ValueError(
+                f"reason_code não suportado em psa_invalid_periods.csv: {sorted(bad_reasons)}."
+            )
+
+        invalid_series = invalid_df["series_id"].astype(str).tolist()
+        unknown_series = [s for s in invalid_series if s not in series_to_col_idx]
+        if unknown_series:
+            raise ValueError(
+                f"series_id desconhecido em psa_invalid_periods.csv: {unknown_series[:5]}."
+            )
+
+        period_idx_series = pd.to_numeric(invalid_df["period_index"], errors="coerce")
+        if period_idx_series.isna().any() or (period_idx_series % 1 != 0).any():
+            raise ValueError("period_index inválido em psa_invalid_periods.csv.")
+        invalid_period_indices = period_idx_series.astype(int).to_numpy()
+        if np.any(
+            (invalid_period_indices < 0) | (invalid_period_indices >= expected_count)
+        ):
+            raise ValueError(
+                "period_index fora dos limites da grade em psa_invalid_periods.csv."
+            )
+
+        invalid_col_indices = np.array(
+            [series_to_col_idx[s] for s in invalid_series], dtype=int
+        )
+        invalid_pairs = list(
+            zip(invalid_period_indices.tolist(), invalid_col_indices.tolist())
+        )
+        if len(set(invalid_pairs)) != len(invalid_pairs):
+            raise ValueError(
+                "Entradas duplicadas (series_id, period_index) em psa_invalid_periods.csv."
+            )
+
+        nan_pairs = set(zip(nan_rows.tolist(), nan_cols.tolist()))
+        if set(invalid_pairs) != nan_pairs:
+            raise ValueError(
+                "Máscara psa_invalid_periods.csv não corresponde exatamente às células NaN "
+                "de psa_spectra.csv."
+            )
+
+    publication_counts = manifest.get("publication_counts") or {}
+    if publication_counts.get("nan_cells") != len(nan_rows):
+        raise ValueError("publication_counts.nan_cells diverge das células NaN reais.")
+    if publication_counts.get("invalid_period_entries") != len(invalid_df):
+        raise ValueError("publication_counts.invalid_period_entries diverge da máscara.")
+
+
+def load_and_validate_psa_v2(psa_dir: Path) -> PsaV2Bundle:
+    """Carrega e valida os seis artefatos obrigatórios de uma publicação PSA v2.
+
+    Parâmetros
+    ----------
+    psa_dir:
+        Diretório contendo ``psa_manifest.json``, ``execution_report.json``,
+        ``psa_records.csv``, ``psa_series.csv``, ``psa_invalid_periods.csv`` e
+        ``psa_spectra.csv``.
+
+    Retorno
+    -------
+    PsaV2Bundle
+        Estrutura imutável com os artefatos validados e seus hashes SHA-256.
+
+    Exceções
+    --------
+    FileNotFoundError
+        Se o diretório ou qualquer artefato obrigatório não existir.
+    ValueError
+        Se houver falha de esquema, serialização, hash, identidade, tríade
+        ``V``/``H1``/``H2`` ou consistência matriz–máscara.
+    """
+    if not psa_dir.exists() or not psa_dir.is_dir():
+        raise FileNotFoundError(f"Diretório PSA v2 não encontrado: {psa_dir}.")
+
+    missing = [
+        fname for fname in REQUIRED_PSA_ARTIFACTS.values() if not (psa_dir / fname).is_file()
+    ]
+    if missing:
+        raise FileNotFoundError(
+            f"Artefatos obrigatórios ausentes em {psa_dir}: {missing}."
+        )
+
+    manifest = json.loads(
+        (psa_dir / REQUIRED_PSA_ARTIFACTS["manifest"]).read_text(encoding="utf-8")
+    )
+    report = json.loads(
+        (psa_dir / REQUIRED_PSA_ARTIFACTS["execution_report"]).read_text(encoding="utf-8")
+    )
+
+    artifact_hashes = _validate_json_artifacts(psa_dir, manifest, report)
+
+    str_dtype = str
+    records_df = pd.read_csv(
+        psa_dir / REQUIRED_PSA_ARTIFACTS["records"],
+        dtype={
+            "record_id": str_dtype,
+            "seismic_id": str_dtype,
+            "event_package": str_dtype,
+            "station_key": str_dtype,
+            "file": str_dtype,
+        },
+        keep_default_na=True,
+    )
+    series_df = pd.read_csv(
+        psa_dir / REQUIRED_PSA_ARTIFACTS["series"],
+        dtype={"series_id": str_dtype, "record_id": str_dtype, "component": str_dtype},
+        keep_default_na=True,
+    )
+    invalid_df = pd.read_csv(
+        psa_dir / REQUIRED_PSA_ARTIFACTS["invalid_periods"],
+        dtype={"series_id": str_dtype, "reason_code": str_dtype},
+        keep_default_na=True,
+    )
+
+    matrix_path = psa_dir / REQUIRED_PSA_ARTIFACTS["matrix"]
+    matrix_header = _read_csv_header(matrix_path)
+    _validate_records_and_series_relations(manifest, records_df, series_df, matrix_header)
+
+    spectra_df = pd.read_csv(matrix_path, dtype=float)
+    _validate_grid_and_sparse_mask(manifest, invalid_df, spectra_df)
+
+    return PsaV2Bundle(
+        psa_dir=psa_dir,
+        version=str(report.get("version") or psa_dir.name),
+        manifest=manifest,
+        execution_report=report,
+        records_df=records_df,
+        series_df=series_df,
+        invalid_periods_df=invalid_df,
+        spectra_df=spectra_df,
+        artifact_hashes=artifact_hashes,
+    )
+
+
+def load_and_validate_pga_catalog(pga_path: Path) -> tuple[pd.DataFrame, str]:
+    """Carrega o Catálogo PGA e valida suas colunas de identidade.
+
+    Parâmetros
+    ----------
+    pga_path:
+        Caminho do arquivo CSV do Catálogo PGA.
+
+    Retorno
+    -------
+    tuple[pd.DataFrame, str]
+        DataFrame carregado sem alterações e hash SHA-256 dos bytes do arquivo.
+
+    Exceções
+    --------
+    FileNotFoundError
+        Se ``pga_path`` não existir.
+    ValueError
+        Se ``record_id``, ``seismic_id``, ``station_key`` ou ``file`` estiverem
+        ausentes, vazios ou se ``record_id`` estiver duplicado.
+    """
+    if not pga_path.is_file():
+        raise FileNotFoundError(f"Catálogo PGA não encontrado: {pga_path}.")
+
+    pga_hash = _sha256_file(pga_path)
+    df = pd.read_csv(
+        pga_path,
+        dtype={
+            "record_id": str,
+            "seismic_id": str,
+            "station_key": str,
+            "file": str,
+            "magnitude_type": str,
+        },
+    )
+    _validate_non_empty_strings(
+        df, ["record_id", "seismic_id", "station_key", "file"], pga_path.name
+    )
+    _validate_unique_column(df, "record_id", pga_path.name)
+    return df, pga_hash
+
+
+def link_pga_and_psa(pga_df: pd.DataFrame, psa_bundle: PsaV2Bundle) -> None:
+    """Confere o vínculo PGA–PSA por ``record_id`` e os metadados de identidade.
+
+    Verifica que todo ``record_id`` do Catálogo PGA existe em ``psa_records.csv``
+    e possui ``seismic_id``, ``station_key`` e ``file`` compatíveis.
+
+    Exceções
+    --------
+    ValueError
+        Se houver ``record_id`` ausente no PSA ou conflito de identidade.
+    """
+    psa_idx = psa_bundle.records_df.set_index("record_id")
+    missing_ids = [
+        rid for rid in pga_df["record_id"].astype(str) if rid not in psa_idx.index
+    ]
+    if missing_ids:
+        raise ValueError(
+            f"Registros do Catálogo PGA ausentes em psa_records.csv: {missing_ids[:5]}."
+        )
+
+    matched = psa_idx.loc[pga_df["record_id"].astype(str)]
+    for col in ("seismic_id", "station_key", "file"):
+        left = pga_df[col].astype(str).str.strip()
+        right = matched[col].astype(str).str.strip()
+        if col == "station_key":
+            left = left.str.upper()
+            right = right.str.upper()
+        mismatch_mask = left.to_numpy() != right.to_numpy()
+        if np.any(mismatch_mask):
+            bad_ids = pga_df.loc[mismatch_mask, "record_id"].tolist()[:5]
+            raise ValueError(
+                f"Conflito de identidade no vínculo PGA–PSA para '{col}' "
+                f"nos registros {bad_ids}."
+            )
+
+
+def validate_mw_coherence_by_event(pga_df: pd.DataFrame) -> None:
+    """Valida que ``gcmt_mw`` é coerente dentro de cada Evento (``seismic_id``).
+
+    Eventos inteiramente sem ``gcmt_mw`` finita são permitidos aqui para serem
+    excluídos com diagnóstico na etapa de elegibilidade. Mistura de ``gcmt_mw``
+    finita e ausente ou valores finitos conflitantes no mesmo ``seismic_id``
+    levantam ``ValueError`` identificando o Evento e os registros envolvidos.
+    """
+    if config.ANALYSIS_MAGNITUDE_COLUMN not in pga_df.columns:
+        raise ValueError(
+            f"Coluna obrigatória '{config.ANALYSIS_MAGNITUDE_COLUMN}' ausente no Catálogo PGA."
+        )
+
+    mw_vals = pd.to_numeric(pga_df[config.ANALYSIS_MAGNITUDE_COLUMN], errors="coerce")
+    is_finite_mw = np.isfinite(mw_vals.to_numpy(dtype=float))
+
+    mw_check_df = pd.DataFrame(
+        {
+            "record_id": pga_df["record_id"].astype(str),
+            "seismic_id": pga_df["seismic_id"].astype(str),
+            "mw": mw_vals.to_numpy(dtype=float),
+            "is_finite": is_finite_mw,
+        }
+    )
+
+    for seismic_id, group in mw_check_df.groupby("seismic_id", sort=False):
+        finite_count = int(group["is_finite"].sum())
+        if finite_count == 0:
+            continue
+        if finite_count < len(group):
+            bad_records = group["record_id"].tolist()
+            raise ValueError(
+                f"Evento '{seismic_id}' mistura gcmt_mw finita e ausente/não finita "
+                f"(registros: {bad_records})."
+            )
+        unique_mws = np.unique(group["mw"].to_numpy(dtype=float))
+        if len(unique_mws) > 1:
+            bad_records = group["record_id"].tolist()
+            raise ValueError(
+                f"Evento '{seismic_id}' possui valores conflitantes de gcmt_mw "
+                f"{unique_mws.tolist()} (registros: {bad_records})."
+            )
+
+
+def _is_finite_numeric(series: pd.Series) -> np.ndarray:
+    if pd.api.types.is_bool_dtype(series):
+        return series.notna().to_numpy()
+    numeric = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)
+    return np.isfinite(numeric)
+
+
+def _cut_category(
+    series: pd.Series, bins: list[float], labels: list[int]
+) -> pd.Series:
+    return pd.cut(
+        pd.to_numeric(series, errors="raise"),
+        bins=bins,
+        labels=labels,
+    )
+
+
+def select_eligible_sample(
+    pga_df: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, int]]:
+    """Separa exclusões auditáveis pré-split e constrói a amostra elegível.
+
+    Exige ``gcmt_mw`` finita, atributos finitos em
+    ``config.V2_REQUIRED_RAW_FEATURES``, ``calculated_incidence_angle > 0`` e
+    ``peak_ground_acceleration`` finita e positiva. Múltiplos motivos no mesmo
+    ``record_id`` geram uma única linha em ``exclusions_df``. Preserva
+    ``magnitude`` e ``magnitude_type`` originais intactos.
+
+    Retorno
+    -------
+    tuple[pd.DataFrame, pd.DataFrame, dict[str, int]]
+        ``(eligible_df, exclusions_df, reason_counts)``.
+
+    Exceções
+    --------
+    ValueError
+        Se alguma coluna exigida estiver ausente ou se a amostra elegível ficar vazia.
+    """
+    required_cols = [
+        config.ANALYSIS_MAGNITUDE_COLUMN,
+        *config.V2_REQUIRED_RAW_FEATURES,
+        "peak_ground_acceleration",
+    ]
+    missing_cols = [c for c in required_cols if c not in pga_df.columns]
+    if missing_cols:
+        raise ValueError(
+            f"Colunas de atributos exigidas ausentes no Catálogo PGA: {missing_cols}."
+        )
+
+    mw_finite = _is_finite_numeric(pga_df[config.ANALYSIS_MAGNITUDE_COLUMN])
+    feature_finite_masks = {
+        col: _is_finite_numeric(pga_df[col]) for col in config.V2_REQUIRED_RAW_FEATURES
+    }
+    angle_vals = pd.to_numeric(
+        pga_df["calculated_incidence_angle"], errors="coerce"
+    ).to_numpy(dtype=float)
+    angle_positive = np.isfinite(angle_vals) & (angle_vals > 0.0)
+
+    pga_vals = pd.to_numeric(
+        pga_df["peak_ground_acceleration"], errors="coerce"
+    ).to_numpy(dtype=float)
+    pga_valid = np.isfinite(pga_vals) & (pga_vals > 0.0)
+
+    exclusion_rows: list[dict[str, Any]] = []
+    reason_counts: dict[str, int] = {}
+    eligible_mask = np.ones(len(pga_df), dtype=bool)
+
+    for idx in range(len(pga_df)):
+        reasons: list[str] = []
+        fields: list[str] = []
+
+        if not mw_finite[idx]:
+            reasons.append("missing_or_nonfinite_gcmt_mw")
+            fields.append(config.ANALYSIS_MAGNITUDE_COLUMN)
+
+        missing_req = [
+            col for col, ok in feature_finite_masks.items() if not ok[idx]
+        ]
+        if missing_req:
+            reasons.append("nonfinite_required_feature")
+            fields.extend(missing_req)
+
+        if (
+            feature_finite_masks["calculated_incidence_angle"][idx]
+            and not angle_positive[idx]
+        ):
+            reasons.append("nonpositive_incidence_angle")
+            fields.append("calculated_incidence_angle")
+
+        if not pga_valid[idx]:
+            reasons.append("nonfinite_or_nonpositive_pga")
+            fields.append("peak_ground_acceleration")
+
+        if reasons:
+            eligible_mask[idx] = False
+            for r in reasons:
+                reason_counts[r] = reason_counts.get(r, 0) + 1
+            row = pga_df.iloc[idx]
+            exclusion_rows.append(
+                {
+                    "record_id": str(row["record_id"]),
+                    "seismic_id": str(row["seismic_id"]),
+                    "station_key": str(row["station_key"]),
+                    "file": str(row["file"]),
+                    "reasons": tuple(reasons),
+                    "fields": tuple(dict.fromkeys(fields)),
+                }
+            )
+
+    exclusions_df = pd.DataFrame(
+        exclusion_rows,
+        columns=["record_id", "seismic_id", "station_key", "file", "reasons", "fields"],
+    )
+
+    eligible_df = pga_df.loc[eligible_mask].copy().reset_index(drop=True)
+    if eligible_df.empty:
+        raise ValueError(
+            "Nenhum registro permaneceu elegível após as validações e exclusões pré-split."
+        )
+
+    # Engenharia de atributos usando gcmt_mw como magnitude da análise e preservando
+    # magnitude / magnitude_type originais intactos.
+    eligible_df["log_incidence_angle"] = np.log(
+        pd.to_numeric(eligible_df["calculated_incidence_angle"], errors="raise").to_numpy(
+            dtype=float
+        )
+    )
+    eligible_df["magnitude_cat"] = _cut_category(
+        eligible_df[config.ANALYSIS_MAGNITUDE_COLUMN],
+        bins=[0.0, 6.08, 6.5, 7.2, np.inf],
+        labels=[1, 2, 3, 4],
+    )
+    eligible_df["peak_ground_acceleration_cat"] = _cut_category(
+        eligible_df["peak_ground_acceleration"],
+        bins=[0.0, 2, 4, 6, 10, 18, 30, 80, np.inf],
+        labels=[1, 2, 3, 4, 5, 6, 7, 8],
+    )
+    eligible_df["calculated_epicentral_distance_cat"] = _cut_category(
+        eligible_df["calculated_epicentral_distance"],
+        bins=[0.0, 130, 200, 280, 330, 430, np.inf],
+        labels=[1, 2, 3, 4, 5, 6],
+    )
+    eligible_df["depth_cat"] = _cut_category(
+        eligible_df["depth"],
+        bins=[0.0, 10, 16, 30, 46, np.inf],
+        labels=[1, 2, 3, 4, 5],
+    )
+
+    return eligible_df, exclusions_df, reason_counts
+
+
+def prepare_v2_population(
+    *,
+    pga_path: str | Path | None = None,
+    psa_v2_dir: str | Path | None = None,
+    prep_config: dict[str, Any] | None = None,
+) -> PreparedData:
+    """Executa carregamento, validação, vínculo e elegibilidade pré-split no contrato v2.
+
+    Parâmetros
+    ----------
+    pga_path:
+        Caminho do Catálogo PGA em CSV. Quando omitido, usa
+        ``prep_config['pga_path']`` ou ``config.RAW_EARTHQUAKES_PGA_PATH``.
+    psa_v2_dir:
+        Diretório da publicação PSA v2. Quando omitido, usa
+        ``prep_config['psa_v2_dir']`` ou ``config.DEFAULT_PSA_V2_DIR`` (``v0005``).
+    prep_config:
+        Dicionário opcional de configuração com chaves ``'pga_path'`` e
+        ``'psa_v2_dir'``.
+
+    Retorno
+    -------
+    PreparedData
+        Objeto estruturado com ``eligible_df``, ``catalog_df``, ``psa_bundle``,
+        ``exclusions_df`` e ``diagnostics``.
+
+    Exceções
+    --------
+    FileNotFoundError, ValueError
+        Propagadas das etapas de validação dos insumos, vínculo ou elegibilidade.
+    """
+    cfg = dict(prep_config or {})
+    resolved_pga_path = Path(
+        pga_path or cfg.get("pga_path") or config.RAW_EARTHQUAKES_PGA_PATH
+    )
+    resolved_psa_dir = Path(
+        psa_v2_dir or cfg.get("psa_v2_dir") or config.DEFAULT_PSA_V2_DIR
+    )
+
+    psa_bundle = load_and_validate_psa_v2(resolved_psa_dir)
+    catalog_df, pga_hash = load_and_validate_pga_catalog(resolved_pga_path)
+
+    link_pga_and_psa(catalog_df, psa_bundle)
+    validate_mw_coherence_by_event(catalog_df)
+
+    eligible_df, exclusions_df, reason_counts = select_eligible_sample(catalog_df)
+
+    mw_finite_count = int(
+        _is_finite_numeric(catalog_df[config.ANALYSIS_MAGNITUDE_COLUMN]).sum()
+    )
+    diagnostics: dict[str, Any] = {
+        "publication_version": psa_bundle.version,
+        "pga_path": str(resolved_pga_path),
+        "psa_dir": str(resolved_psa_dir),
+        "analysis_magnitude_column": config.ANALYSIS_MAGNITUDE_COLUMN,
+        "input_hashes": {
+            "pga_catalog": pga_hash,
+            **psa_bundle.artifact_hashes,
+        },
+        "counts": {
+            "catalog_records": int(len(catalog_df)),
+            "records_with_mw": mw_finite_count,
+            "eligible_records": int(len(eligible_df)),
+            "eligible_events": int(eligible_df["seismic_id"].nunique()),
+            "eligible_stations": int(eligible_df["station_key"].nunique()),
+            "excluded_records": int(len(exclusions_df)),
+            "excluded_by_reason": reason_counts,
+            "psa_accepted_records": int(len(psa_bundle.records_df)),
+            "psa_series": int(len(psa_bundle.series_df)),
+            "psa_periods": int(len(psa_bundle.spectra_df)),
+            "psa_nan_cells": int(len(psa_bundle.invalid_periods_df)),
+        },
+    }
+
+    return PreparedData(
+        eligible_df=eligible_df,
+        catalog_df=catalog_df,
+        psa_bundle=psa_bundle,
+        exclusions_df=exclusions_df,
+        diagnostics=diagnostics,
+    )
