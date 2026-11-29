@@ -31,12 +31,13 @@ Caminho PSA v2 (v0005 por padrão, retorna ``PreparedData`` sem exigir clusters)
 
     from data_preparation import prepare_data
 
-    prepared = prepare_data(use_v2=True)
+    prepared = prepare_data(use_v2=True, cluster_col="all")
     df_eligible = prepared.eligible_df
     df_train_pre_lof = prepared.train_pre_lof_df
     df_train = prepared.train_df
     df_test = prepared.test_df
     split_info = prepared.split_info
+    cluster_maps = prepared.cluster_maps
     counts = prepared.diagnostics["counts"]
 
 Adaptador legado transitório (consumidores ainda em migração):
@@ -55,7 +56,11 @@ Saída e efeitos observáveis
   ``exclusions_df`` (um registro por ``record_id`` excluído, sem duplicar
   contagem por múltiplos motivos), ``diagnostics`` (versão, hashes dos 7
   insumos, contagens e resumo do split) e, por padrão (``run_split=True``),
-  ``train_pre_lof_df``, ``train_df``, ``test_df`` e ``split_info``.
+  ``train_pre_lof_df``, ``train_df``, ``test_df`` e ``split_info``. Quando
+  ``cluster_col`` (coluna de ``config.CLUSTER_COLUMNS`` ou ``"all"``) ou
+  ``prep_config={"run_clusters": True}`` é solicitado, expõe também
+  ``profiles``, ``support_counts``, ``cluster_maps`` e
+  ``diagnostics["clustering"]``.
 - O split agrupa Eventos indivisíveis por ``seismic_id``, fixa por padrão
   ``test_event_count=13`` (configurável via ``prep_config``), minimiza o desvio
   absoluto para ``target_test_ratio=0.2``, garante estações do teste contidas
@@ -63,15 +68,25 @@ Saída e efeitos observáveis
   ``numpy.random.PCG64(random_state)`` (padrão ``42``) por preferência sucessiva
   por treino na ordem permutada. O LOF atua apenas sobre ``train_df``, sem
   refazer o split nem alterar ``train_pre_lof_df`` ou ``test_df``.
+- **Política de máscara e histórico pré-LOF**: os perfis espectrais usam apenas
+  os ``record_id`` elegíveis de ``train_pre_lof_df`` na faixa nominal inclusiva
+  de ``0,1`` a ``2,0`` s (380 pontos em ``v0005``, sem interpolação). Em cada
+  estação e período, somente Registros com ``V``, ``H1`` e ``H2``
+  simultaneamente válidos por ``psa_invalid_periods.csv`` e finitos contribuem
+  com pesos iguais. A normalização individual por estação e o ``KMeans``
+  (``n_init=10``, semente explícita, ``K=5/4/4/3``) são ajustados somente no
+  treino, gerando um mapa único ``station_key -> cluster_id`` aplicado a
+  ``train_df`` e ``test_df``.
 - No adaptador legado, retorna ``(df_train_clean, df_test)``.
 
 Política de transição, limites e falhas
 ---------------------------------------
 - A coexistência entre o adaptador legado e o contrato v0005 é explícita:
   não há detecção automática de formato nem fallback silencioso.
-- **Limite metodológico do split**: a divisão avalia novos Eventos em
-  estações conhecidas (com histórico no treino); não demonstra generalização
-  para estações nunca observadas.
+- **Limite metodológico do split e dos clusters**: a divisão avalia novos
+  Eventos em estações conhecidas (com histórico no treino); não demonstra
+  generalização para estações nunca observadas e não altera a validação interna
+  por fold de tuning nem o pré-processamento da DNN.
 - No caminho v2, ausência de artefatos, divergência de hash, identidade vazia ou
   duplicada, inconsistência entre ``NaN`` e ``psa_invalid_periods.csv``,
   conflito de identidade ou mistura/contradição de ``gcmt_mw`` no mesmo
@@ -246,16 +261,12 @@ def prepare_data(
             raise ValueError(
                 "Não informe 'psa_path' legado junto com o contrato PSA v2."
             )
-        if cluster_col is not None:
-            raise ValueError(
-                "Nesta etapa do contrato PSA v2, 'cluster_col' ainda não é aceito "
-                "(perfis e clusters serão entregues no próximo ticket)."
-            )
         return prepare_v2_population(
             pga_path=pga_path,
             psa_v2_dir=psa_v2_dir,
             random_state=random_state,
             prep_config=prep_config,
+            cluster_col=cluster_col,
         )
 
     return prepare_legacy_data(

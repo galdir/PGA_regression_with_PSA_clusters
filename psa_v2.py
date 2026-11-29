@@ -15,6 +15,8 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import MinMaxScaler
 
 import config
 from known_station_split import split_events_known_stations
@@ -31,6 +33,20 @@ REQUIRED_PSA_ARTIFACTS: dict[str, str] = {
 
 EXPECTED_COMPONENT_ROLES = ("V", "H1", "H2")
 SUPPORTED_INVALID_REASON_CODES = frozenset({"temporal_resolution", "tail_sensitive"})
+V2_PERIOD_RANGE: tuple[float, float] = (0.1, 2.0)
+V2_HV_EPSILON = 1e-9
+V2_KMEANS_N_INIT = 10
+
+CLUSTER_COL_TO_REP: dict[str, str] = {
+    "clusters_spectral_coefs": "spectral_coefs",
+    "clusters_spectral_means": "spectral_means",
+    "clusters_spectral_horiz_means": "spectral_horiz_means",
+    "clusters_spectral_vert_means": "spectral_vert_means",
+}
+REP_TO_CLUSTER_COL: dict[str, str] = {
+    rep: col for col, rep in CLUSTER_COL_TO_REP.items()
+}
+ALL_REPRESENTATIONS: tuple[str, ...] = tuple(CLUSTER_COL_TO_REP.values())
 
 # O snapshot v0005 publicado possui campos de tamanho autorreferentes em
 # execution_report.json (artifact_sizes/storage_budget) gravados após o cálculo
@@ -72,6 +88,9 @@ class PreparedData:
     train_df: pd.DataFrame | None = None
     test_df: pd.DataFrame | None = None
     split_info: dict[str, Any] | None = None
+    profiles: dict[str, pd.DataFrame] | None = None
+    support_counts: pd.DataFrame | None = None
+    cluster_maps: dict[str, dict[str, int]] | None = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -776,12 +795,236 @@ def select_eligible_sample(
     return eligible_df, exclusions_df, reason_counts
 
 
+def _resolve_requested_representations(
+    cluster_col: str | None,
+    cfg: dict[str, Any],
+) -> list[str]:
+    """Resolve quais representações espectrais devem ser construídas na preparação."""
+    explicit_reps = cfg.get("representations")
+    if explicit_reps is not None:
+        if isinstance(explicit_reps, str) or not isinstance(explicit_reps, (list, tuple)):
+            raise ValueError("'representations' em prep_config deve ser uma sequência.")
+        resolved: list[str] = []
+        for item in explicit_reps:
+            rep = CLUSTER_COL_TO_REP.get(str(item), str(item))
+            if rep not in REP_TO_CLUSTER_COL:
+                raise ValueError(f"Representação espectral desconhecida: {item!r}.")
+            if rep not in resolved:
+                resolved.append(rep)
+        return resolved
+
+    if cluster_col is None or cluster_col == "none":
+        if bool(cfg.get("run_clusters", False)):
+            return list(ALL_REPRESENTATIONS)
+        return []
+
+    if cluster_col == "all":
+        return list(ALL_REPRESENTATIONS)
+
+    if cluster_col in CLUSTER_COL_TO_REP:
+        return [CLUSTER_COL_TO_REP[cluster_col]]
+
+    raise ValueError(f"Coluna de cluster desconhecida: {cluster_col!r}.")
+
+
+def _select_analytical_periods(
+    spectra_df: pd.DataFrame,
+    period_range: tuple[float, float],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Seleciona os pontos publicados na faixa nominal inclusiva sem interpolação."""
+    if len(period_range) != 2:
+        raise ValueError(f"period_range inválido: {period_range!r}.")
+    min_p, max_p = float(period_range[0]), float(period_range[1])
+    if not np.isfinite(min_p) or not np.isfinite(max_p) or min_p > max_p:
+        raise ValueError(f"period_range inválido: {period_range!r}.")
+
+    all_periods = pd.to_numeric(spectra_df["period_s"], errors="raise").to_numpy(dtype=float)
+    if len(all_periods) == 0 or not np.all(np.diff(all_periods) > 0):
+        raise ValueError("Grade de períodos em psa_spectra.csv deve ser estritamente crescente.")
+
+    mask = (all_periods >= min_p) & (all_periods <= max_p)
+    selected_idx = np.flatnonzero(mask)
+    if len(selected_idx) == 0:
+        raise ValueError(
+            f"Nenhum período publicado na faixa nominal [{min_p}, {max_p}] s."
+        )
+    return selected_idx, all_periods[selected_idx]
+
+
+def build_training_spectral_profiles(
+    train_pre_lof_df: pd.DataFrame,
+    psa_bundle: PsaV2Bundle,
+    *,
+    period_range: tuple[float, float] = V2_PERIOD_RANGE,
+) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
+    """Constrói os quatro perfis espectrais de estação usando apenas o treino pré-LOF.
+
+    Em cada estação e período da faixa nominal ``period_range`` (sem interpolação),
+    apenas Registros de ``train_pre_lof_df`` com os três componentes (V, H1, H2)
+    simultaneamente válidos pela máscara esparsa e finitos contribuem com pesos
+    iguais para as médias de componente. Falta completa de suporte em qualquer
+    estação e período solicitado levanta ``ValueError``.
+    """
+    if train_pre_lof_df.empty:
+        raise ValueError("Histórico de treino pré-LOF vazio para construir perfis.")
+
+    selected_idx, selected_periods = _select_analytical_periods(
+        psa_bundle.spectra_df, period_range
+    )
+    train_record_ids = set(train_pre_lof_df["record_id"].astype(str))
+
+    series_subset = psa_bundle.series_df[
+        psa_bundle.series_df["record_id"].astype(str).isin(train_record_ids)
+    ]
+    series_lookup: dict[tuple[str, str], str] = {
+        (str(row.record_id), str(row.component)): str(row.series_id)
+        for row in series_subset.itertuples(index=False)
+    }
+    train_series_ids = set(series_lookup.values())
+
+    inv_subset = psa_bundle.invalid_periods_df[
+        psa_bundle.invalid_periods_df["series_id"].astype(str).isin(train_series_ids)
+    ]
+    invalid_mask_by_series: dict[str, set[int]] = {}
+    for row in inv_subset.itertuples(index=False):
+        invalid_mask_by_series.setdefault(str(row.series_id), set()).add(int(row.period_index))
+
+    spectra_values_by_series: dict[str, np.ndarray] = {}
+    spectra_sub = psa_bundle.spectra_df.iloc[selected_idx]
+    for s_id in sorted(train_series_ids):
+        raw_vals = pd.to_numeric(spectra_sub[s_id], errors="coerce").to_numpy(dtype=float)
+        masked_positions = invalid_mask_by_series.get(s_id, set())
+        if masked_positions:
+            is_masked = np.array([int(idx) in masked_positions for idx in selected_idx], dtype=bool)
+            raw_vals = np.where(is_masked, np.nan, raw_vals)
+        spectra_values_by_series[s_id] = raw_vals
+
+    stations = sorted(train_pre_lof_df["station_key"].astype(str).unique())
+    n_periods = len(selected_periods)
+    period_index = pd.Index(selected_periods, name="period_s")
+
+    support_data: dict[str, np.ndarray] = {}
+    rep_data: dict[str, dict[str, np.ndarray]] = {rep: {} for rep in ALL_REPRESENTATIONS}
+
+    for station in stations:
+        station_records = sorted(
+            train_pre_lof_df.loc[
+                train_pre_lof_df["station_key"].astype(str) == station, "record_id"
+            ]
+            .astype(str)
+            .unique()
+        )
+        v_mat = np.vstack(
+            [spectra_values_by_series[series_lookup[(rid, "V")]] for rid in station_records]
+        )
+        h1_mat = np.vstack(
+            [spectra_values_by_series[series_lookup[(rid, "H1")]] for rid in station_records]
+        )
+        h2_mat = np.vstack(
+            [spectra_values_by_series[series_lookup[(rid, "H2")]] for rid in station_records]
+        )
+
+        valid_trios = np.isfinite(v_mat) & np.isfinite(h1_mat) & np.isfinite(h2_mat)
+        support = valid_trios.sum(axis=0).astype(np.int64)
+        if np.any(support == 0):
+            first_zero = int(np.flatnonzero(support == 0)[0])
+            missing_period = float(selected_periods[first_zero])
+            raise ValueError(
+                f"Falta completa de suporte espectral para a estação '{station}' "
+                f"no período {missing_period} s."
+            )
+
+        v_mean = np.where(valid_trios, v_mat, 0.0).sum(axis=0) / support
+        h1_mean = np.where(valid_trios, h1_mat, 0.0).sum(axis=0) / support
+        h2_mean = np.where(valid_trios, h2_mat, 0.0).sum(axis=0) / support
+
+        hv_h1 = h1_mean / (v_mean + V2_HV_EPSILON)
+        hv_h2 = h2_mean / (v_mean + V2_HV_EPSILON)
+
+        support_data[station] = support
+        rep_data["spectral_vert_means"][station] = v_mean
+        rep_data["spectral_horiz_means"][station] = 0.5 * (h1_mean + h2_mean)
+        rep_data["spectral_means"][station] = (v_mean + h1_mean + h2_mean) / 3.0
+        rep_data["spectral_coefs"][station] = 0.5 * (hv_h1 + hv_h2)
+
+    support_df = pd.DataFrame(support_data, index=period_index, columns=stations)
+    profiles = {
+        rep: pd.DataFrame(rep_data[rep], index=period_index, columns=stations)
+        for rep in ALL_REPRESENTATIONS
+    }
+    if any(len(df) != n_periods for df in profiles.values()):
+        raise RuntimeError("Inconsistência interna no comprimento da grade analítica.")
+    return profiles, support_df
+
+
+def fit_training_cluster_maps(
+    profiles: dict[str, pd.DataFrame],
+    *,
+    representations: list[str],
+    k_values: dict[str, int],
+    random_state: int,
+) -> dict[str, dict[str, int]]:
+    """Ajusta normalização individual por estação e KMeans somente sobre perfis de treino.
+
+    Levanta ``ValueError`` se ``k < 1`` ou ``k`` exceder a quantidade de estações
+    disponíveis no histórico de treino.
+    """
+    cluster_maps: dict[str, dict[str, int]] = {}
+    for rep in representations:
+        df_prof = profiles[rep]
+        k = int(k_values[rep])
+        n_stations = len(df_prof.columns)
+        if k < 1 or k > n_stations:
+            raise ValueError(
+                f"K inválido ({k}) para '{rep}' com {n_stations} estações de treino."
+            )
+        # Normaliza cada coluna (estação) individualmente para capturar a forma do perfil.
+        scaler = MinMaxScaler()
+        scaled = scaler.fit_transform(df_prof)
+        df_scaled_t = pd.DataFrame(
+            scaled, index=df_prof.index, columns=df_prof.columns
+        ).T
+        kmeans = KMeans(
+            n_clusters=k,
+            random_state=int(random_state),
+            n_init=V2_KMEANS_N_INIT,
+        )
+        labels = kmeans.fit_predict(df_scaled_t)
+        cluster_maps[rep] = {
+            str(station): int(label)
+            for station, label in zip(df_prof.columns, labels)
+        }
+    return cluster_maps
+
+
+def apply_cluster_map(
+    df: pd.DataFrame,
+    cluster_map: dict[str, int],
+    cluster_col: str,
+) -> pd.DataFrame:
+    """Aplica mapa único station_key -> cluster_id sem descartar linhas nem consultar PSA.
+
+    Levanta ``ValueError`` se alguma ``station_key`` presente em ``df`` não possuir
+    rótulo no mapa de treino.
+    """
+    stations = df["station_key"].astype(str)
+    missing = sorted(set(stations) - set(cluster_map.keys()))
+    if missing:
+        raise ValueError(
+            f"Estação sem rótulo de treino em '{cluster_col}': {missing[:5]}."
+        )
+    out = df.copy()
+    out[cluster_col] = stations.map(cluster_map).astype(int)
+    return out
+
+
 def prepare_v2_population(
     *,
     pga_path: str | Path | None = None,
     psa_v2_dir: str | Path | None = None,
     random_state: int | None = None,
     prep_config: dict[str, Any] | None = None,
+    cluster_col: str | None = None,
 ) -> PreparedData:
     """Executa carregamento, validação, vínculo, elegibilidade e split no contrato v2.
 
@@ -799,21 +1042,31 @@ def prepare_v2_population(
     prep_config:
         Dicionário opcional de configuração com chaves ``'pga_path'``,
         ``'psa_v2_dir'``, ``'random_state'``, ``'run_split'`` (padrão ``True``),
-        ``'test_event_count'`` (padrão ``13``) e ``'target_test_ratio'``
-        (padrão ``0.2``).
+        ``'test_event_count'`` (padrão ``13``), ``'target_test_ratio'``
+        (padrão ``0.2``), ``'lof_n_neighbors'`` (padrão ``200``),
+        ``'run_clusters'``, ``'representations'``, ``'k_values'`` e
+        ``'period_range'`` (padrão ``(0.1, 2.0)``).
+    cluster_col:
+        Coluna de cluster solicitada (``None`` ou ``'none'`` para não gerar
+        perfis/clusters, uma coluna de ``config.CLUSTER_COLUMNS``, ou ``'all'``
+        para gerar todas as quatro representações).
 
     Retorno
     -------
     PreparedData
         Objeto estruturado com ``eligible_df``, ``catalog_df``, ``psa_bundle``,
         ``exclusions_df``, ``diagnostics`` e, quando ``run_split=True``,
-        ``train_pre_lof_df``, ``train_df``, ``test_df`` e ``split_info``.
+        ``train_pre_lof_df``, ``train_df``, ``test_df`` e ``split_info``. Quando
+        perfis e clusters são solicitados, inclui também ``profiles``,
+        ``support_counts``, ``cluster_maps`` e ``diagnostics['clustering']``.
 
     Exceções
     --------
     FileNotFoundError, ValueError, RuntimeError
         Propagadas das etapas de validação dos insumos, vínculo,
-        elegibilidade ou resolução/validação do split.
+        elegibilidade, resolução/validação do split ou construção de perfis e
+        clusters (incluindo falta completa de suporte espectral, ``K`` inválido,
+        solicitação de clusters com ``run_split=False`` ou estação sem mapa).
     """
     cfg = dict(prep_config or {})
     resolved_pga_path = Path(
@@ -828,6 +1081,11 @@ def prepare_v2_population(
         else random_state
     )
     run_split = bool(cfg.get("run_split", True))
+    requested_reps = _resolve_requested_representations(cluster_col, cfg)
+    if requested_reps and not run_split:
+        raise ValueError(
+            "Construção de perfis espectrais e clusters de treino exige run_split=True."
+        )
 
     psa_bundle = load_and_validate_psa_v2(resolved_psa_dir)
     catalog_df, pga_hash = load_and_validate_pga_catalog(resolved_pga_path)
@@ -858,6 +1116,10 @@ def prepare_v2_population(
     train_df: pd.DataFrame | None = None
     test_df: pd.DataFrame | None = None
     split_info: dict[str, Any] | None = None
+    profiles: dict[str, pd.DataFrame] | None = None
+    support_counts: pd.DataFrame | None = None
+    cluster_maps: dict[str, dict[str, int]] | None = None
+    clustering_diag: dict[str, Any] | None = None
 
     if run_split:
         test_event_count = cfg.get("test_event_count", config.V2_TEST_EVENT_COUNT)
@@ -871,7 +1133,10 @@ def prepare_v2_population(
         if len(train_pre_lof_df) > 1:
             # Limita n_neighbors ao máximo disponível em amostras sintéticas pequenas;
             # na população v0005 (1.318 registros de treino) preserva o padrão de 200.
-            n_neighbors = min(config.V2_LOF_N_NEIGHBORS, len(train_pre_lof_df) - 1)
+            configured_neighbors = int(
+                cfg.get("lof_n_neighbors", config.V2_LOF_N_NEIGHBORS)
+            )
+            n_neighbors = min(configured_neighbors, len(train_pre_lof_df) - 1)
             train_df = remove_outliers(
                 train_pre_lof_df,
                 features=config.V2_OUTLIER_FEATURES,
@@ -879,6 +1144,45 @@ def prepare_v2_population(
             )
         else:
             train_df = train_pre_lof_df.copy().reset_index(drop=True)
+
+        if requested_reps:
+            period_range = tuple(cfg.get("period_range", V2_PERIOD_RANGE))
+            resolved_k_values = {
+                **config.OPTIMAL_K_VALUES,
+                **(cfg.get("k_values") or {}),
+            }
+            all_profiles, support_counts = build_training_spectral_profiles(
+                train_pre_lof_df,
+                psa_bundle,
+                period_range=period_range,
+            )
+            profiles = {rep: all_profiles[rep] for rep in requested_reps}
+            cluster_maps = fit_training_cluster_maps(
+                profiles,
+                representations=requested_reps,
+                k_values=resolved_k_values,
+                random_state=resolved_random_state,
+            )
+            for rep in requested_reps:
+                col_name = REP_TO_CLUSTER_COL[rep]
+                train_df = apply_cluster_map(train_df, cluster_maps[rep], col_name)
+                test_df = apply_cluster_map(test_df, cluster_maps[rep], col_name)
+
+            clustering_diag = {
+                "representations": list(requested_reps),
+                "cluster_columns": [REP_TO_CLUSTER_COL[r] for r in requested_reps],
+                "period_range": [float(period_range[0]), float(period_range[1])],
+                "period_count": int(len(support_counts)),
+                "k_values": {rep: int(resolved_k_values[rep]) for rep in requested_reps},
+                "random_state": int(resolved_random_state),
+                "n_init": V2_KMEANS_N_INIT,
+                "hv_epsilon": V2_HV_EPSILON,
+                "history_scope": "train_pre_lof",
+                "history_records_count": int(len(train_pre_lof_df)),
+                "history_stations_count": int(len(support_counts.columns)),
+                "min_trio_support": int(support_counts.to_numpy().min()),
+                "max_trio_support": int(support_counts.to_numpy().max()),
+            }
 
         counts.update(
             {
@@ -906,6 +1210,8 @@ def prepare_v2_population(
     }
     if split_info is not None:
         diagnostics["split"] = split_info
+    if clustering_diag is not None:
+        diagnostics["clustering"] = clustering_diag
 
     return PreparedData(
         eligible_df=eligible_df,
@@ -917,4 +1223,7 @@ def prepare_v2_population(
         train_df=train_df,
         test_df=test_df,
         split_info=split_info,
+        profiles=profiles,
+        support_counts=support_counts,
+        cluster_maps=cluster_maps,
     )
