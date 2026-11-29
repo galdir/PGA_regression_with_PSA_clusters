@@ -133,7 +133,6 @@ my_dir/
 .scratch/
 
 # Data files (CSVs, Shapefiles, etc.)
-*.csv
 *.shp
 *.shx
 *.dbf

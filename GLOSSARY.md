@@ -1,0 +1,65 @@
+# Regressão de PGA com perfis espectrais de estação
+
+Este contexto estuda a previsão de PGA em registros de terremotos e o uso de representações espectrais das estações como atributos dos modelos.
+
+## Linguagem
+
+**Evento**:
+Sismo identificado independentemente da estação que o observou e do pacote em que seus arquivos foram distribuídos. Um Evento pode produzir vários Registros de acelerograma.
+_Avoid_: evento por estação, pasta de dados
+
+**Identificador sísmico**:
+Identidade de um Evento atribuída pelo acervo de origem. É distinta de uma data e hora reconstruídas pelo consumidor e do sufixo de um pacote de distribuição.
+_Avoid_: horário como identidade, nome completo do pacote
+
+**Registro de acelerograma**:
+Observação instrumental de um Evento em uma estação, identificada pelo arquivo que contém o acelerograma. Arquivos distintos da mesma estação e Evento continuam sendo Registros distintos.
+_Avoid_: par estação–Evento como identidade, canal
+
+**Chave da estação**:
+Identificador da estação que associa seus Registros de acelerograma ao longo dos Eventos.
+_Avoid_: nome da estação, identificador de Registro
+
+**PGA reportada**:
+Pico de aceleração do solo fornecido pela fonte para um Registro de acelerograma. É a grandeza cuja previsão é avaliada neste contexto.
+_Avoid_: PSA, aceleração prevista como valor observado
+
+**Série PSA**:
+Espectro de pseudoaceleração de um componente de um Registro de acelerograma ao longo de uma grade de períodos.
+_Avoid_: perfil da estação, Registro
+
+**Papel do componente**:
+Classificação de um componente como vertical ou um dos dois horizontais de uma tríade. Os dois papéis horizontais não implicam orientação obrigatória para leste–oeste e norte–sul.
+_Avoid_: orientação cardinal presumida
+
+**Faixa de períodos válida**:
+Conjunto de períodos nos quais uma Série PSA atende aos critérios de disponibilidade e validade declarados por sua fonte.
+_Avoid_: todos os períodos calculados, lacuna a preencher
+
+**Magnitude original**:
+Magnitude declarada na fonte local, acompanhada de sua escala quando conhecida. Uma declaração de escala não especificada permanece distinta de uma magnitude de momento confirmada.
+_Avoid_: Mw presumida, magnitude convertida
+
+**Mw GCMT**:
+Magnitude de momento de uma solução Global CMT associada a um Evento por pesquisa curada. É uma estimativa externa, distinta da Magnitude original.
+_Avoid_: magnitude original corrigida, conversão automática de escala
+
+**Magnitude da análise**:
+Magnitude de momento GCMT confirmada usada para representar o tamanho de um Evento na análise preditiva. Sua disponibilidade é distinta da existência de uma Magnitude original na fonte local.
+_Avoid_: mistura de escalas, magnitude original presumida como Mw
+
+**Perfil espectral de estação**:
+Representação de uma estação por médias de suas Séries PSA em uma faixa de períodos, separadas ou combinadas por Papel do componente. É distinto do espectro de um único Registro de acelerograma.
+_Avoid_: espectro de Evento, classificação geotécnica
+
+**Suporte de uma média espectral**:
+Conjunto de Registros que contribuem para a média de uma estação em determinado período, com os três componentes simultaneamente válidos. Esse conjunto pode variar entre períodos do mesmo Perfil espectral de estação.
+_Avoid_: quantidade fixa de Eventos por período, lacuna preenchida
+
+**Estação conhecida**:
+Estação representada por Registros de Eventos de treino, cujo histórico permite construir seu Perfil espectral de estação. Sua presença no teste corresponde a observar novos Eventos em uma estação com histórico disponível.
+_Avoid_: estação geograficamente próxima, estação nova com PSA de teste
+
+**Cluster de estação**:
+Grupo atribuído a uma estação a partir de seu Perfil espectral de estação construído com Eventos de treino. O rótulo é uma característica da estação dentro do experimento e se mantém ao avaliar seus Registros de Eventos reservados.
+_Avoid_: cluster do Evento, rótulo recalculado com PSA de teste

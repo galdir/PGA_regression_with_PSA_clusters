@@ -1,0 +1,610 @@
+{
+  "accepted_records": 1871,
+  "admission_rule_counts": {
+    "confirmed_station_alias": {
+      "by_alias": {
+        "confirmed_station_alias_01": {
+          "records": 1,
+          "scope_key": "19850919131742A/CU018509.191/CU01"
+        },
+        "confirmed_station_alias_02": {
+          "records": 1,
+          "scope_key": "19960715212338A/DFRO9607.151/DFRO"
+        },
+        "confirmed_station_alias_03": {
+          "records": 1,
+          "scope_key": "19970111202827A/DFRO9701.111/DFRO"
+        },
+        "confirmed_station_alias_04": {
+          "records": 1,
+          "scope_key": "19970111202827A/TLHB9701.111/TLHB"
+        },
+        "confirmed_station_alias_05": {
+          "records": 1,
+          "scope_key": "19970522075055A/DFRO9705.221/DFRO"
+        },
+        "confirmed_station_alias_06": {
+          "records": 1,
+          "scope_key": "19970719142204A/DFRO9707.191/DFRO"
+        },
+        "confirmed_station_alias_07": {
+          "records": 1,
+          "scope_key": "19971216114829A/DFRO9712.161/DFRO"
+        },
+        "confirmed_station_alias_08": {
+          "records": 1,
+          "scope_key": "19980110082010A/DFRO9801.101/DFRO"
+        },
+        "confirmed_station_alias_09": {
+          "records": 1,
+          "scope_key": "19980203030201A/DFRO9802.031/DFRO"
+        },
+        "confirmed_station_alias_10": {
+          "records": 1,
+          "scope_key": "19980203030201A/TXS19802.031/TXS1"
+        },
+        "confirmed_station_alias_11": {
+          "records": 1,
+          "scope_key": "19980203030201A/TXS29802.031/TXS2"
+        },
+        "confirmed_station_alias_12": {
+          "records": 1,
+          "scope_key": "19990615204207A/DFRO9906.151/DFRO"
+        },
+        "confirmed_station_alias_13": {
+          "records": 1,
+          "scope_key": "19990615204207A/TLHB9906.151/TLHB"
+        },
+        "confirmed_station_alias_14": {
+          "records": 1,
+          "scope_key": "19990615204207A/TXS19906.151/TXS1"
+        },
+        "confirmed_station_alias_15": {
+          "records": 1,
+          "scope_key": "19990615204207A/TXS29906.151/TXS2"
+        },
+        "confirmed_station_alias_16": {
+          "records": 1,
+          "scope_key": "19990621174305A/DFRO9906.211/DFRO"
+        },
+        "confirmed_station_alias_17": {
+          "records": 1,
+          "scope_key": "19990621174305A/TXS19906.211/TXS1"
+        },
+        "confirmed_station_alias_18": {
+          "records": 1,
+          "scope_key": "19990621174305A/TXS29906.211/TXS2"
+        },
+        "confirmed_station_alias_19": {
+          "records": 1,
+          "scope_key": "19990930163114A/TLHB9909.301/TLHB"
+        },
+        "confirmed_station_alias_20": {
+          "records": 1,
+          "scope_key": "19990930163114A/TXS19909.301/TXS1"
+        },
+        "confirmed_station_alias_21": {
+          "records": 1,
+          "scope_key": "19990930163114A/TXS29909.301/TXS2"
+        },
+        "confirmed_station_alias_22": {
+          "records": 1,
+          "scope_key": "20000721061339A/DFRO0007.211/DFRO"
+        },
+        "confirmed_station_alias_23": {
+          "records": 1,
+          "scope_key": "20000721061339A/SRPU0007.211/SRPU"
+        },
+        "confirmed_station_alias_24": {
+          "records": 1,
+          "scope_key": "20000721061339A/TXS20007.211/TXS2"
+        },
+        "confirmed_station_alias_25": {
+          "records": 1,
+          "scope_key": "20000809114147A/DFRO0008.091/DFRO"
+        },
+        "confirmed_station_alias_26": {
+          "records": 1,
+          "scope_key": "20000809114147A/TXS20008.091/TXS2"
+        },
+        "confirmed_station_alias_27": {
+          "records": 1,
+          "scope_key": "20011008033919A/DFRO0110.081/DFRO"
+        },
+        "confirmed_station_alias_28": {
+          "records": 1,
+          "scope_key": "20011008033919A/TXCR0110.081/TXCR"
+        },
+        "confirmed_station_alias_29": {
+          "records": 1,
+          "scope_key": "20011008033919A/TXS10110.081/TXS1"
+        },
+        "confirmed_station_alias_30": {
+          "records": 1,
+          "scope_key": "20011008033919A/TXS20110.081/TXS2"
+        },
+        "confirmed_station_alias_31": {
+          "records": 1,
+          "scope_key": "20040614225421A/SRPU0406.141/SRPU"
+        },
+        "confirmed_station_alias_32": {
+          "records": 1,
+          "scope_key": "20100630072227A/SRPU1006.301/SRPU"
+        },
+        "confirmed_station_alias_33": {
+          "records": 1,
+          "scope_key": "20111211014725A/BHPP1112.111/BHPP"
+        },
+        "confirmed_station_alias_34": {
+          "records": 1,
+          "scope_key": "20120320180247A/BHPP1203.201/BHPP"
+        },
+        "confirmed_station_alias_35": {
+          "records": 1,
+          "scope_key": "20120402173642A/BHPP1204.021/BHPP"
+        },
+        "confirmed_station_alias_36": {
+          "records": 1,
+          "scope_key": "20120411225510A/BHPP1204.111/BHPP"
+        },
+        "confirmed_station_alias_37": {
+          "records": 1,
+          "scope_key": "20121107163551A/BHPP1211.071/BHPP"
+        },
+        "confirmed_station_alias_38": {
+          "records": 1,
+          "scope_key": "20121115092022A/BHPP1211.151/BHPP"
+        },
+        "confirmed_station_alias_39": {
+          "records": 1,
+          "scope_key": "19860430070718A/CU018604.301/CU01"
+        },
+        "confirmed_station_alias_40": {
+          "records": 1,
+          "scope_key": "19890425142900A/CU018904.251/CU01"
+        },
+        "confirmed_station_alias_41": {
+          "records": 1,
+          "scope_key": "19960715212338A/PHPU9607.151/PHPU"
+        },
+        "confirmed_station_alias_42": {
+          "records": 1,
+          "scope_key": "19980203030201A/PHPU9802.031/PHPU"
+        },
+        "confirmed_station_alias_43": {
+          "records": 1,
+          "scope_key": "19990615204207A/DFVG9906.151/DFVG"
+        },
+        "confirmed_station_alias_44": {
+          "records": 1,
+          "scope_key": "19990615204207A/PHPU9906.151/PHPU"
+        },
+        "confirmed_station_alias_45": {
+          "records": 1,
+          "scope_key": "20000721061339A/DFVG0007.211/DFVG"
+        },
+        "confirmed_station_alias_46": {
+          "records": 1,
+          "scope_key": "20000809114147A/DFVG0008.091/DFVG"
+        },
+        "confirmed_station_alias_47": {
+          "records": 1,
+          "scope_key": "20010109014614A/OXJM0101.091/OXJM"
+        },
+        "confirmed_station_alias_48": {
+          "records": 1,
+          "scope_key": "20011128143236A/OXJM0111.281/OXJM"
+        },
+        "confirmed_station_alias_49": {
+          "records": 1,
+          "scope_key": "20020418050245A/CAOT0204.181/CAOT"
+        },
+        "confirmed_station_alias_50": {
+          "records": 1,
+          "scope_key": "20020418050245A/TXS20204.181/TXS2"
+        },
+        "confirmed_station_alias_51": {
+          "records": 1,
+          "scope_key": "20020418050245A/TXS40204.181/TXS4"
+        },
+        "confirmed_station_alias_52": {
+          "records": 1,
+          "scope_key": "20030122020634A/CAOO0301.221/CAOO"
+        },
+        "confirmed_station_alias_53": {
+          "records": 1,
+          "scope_key": "20200105044049A/PZPU2001.051/PZPU"
+        },
+        "confirmed_station_alias_54": {
+          "records": 1,
+          "scope_key": "20200623152903A/LMPP2006.231/LMPP"
+        },
+        "confirmed_station_alias_55": {
+          "records": 1,
+          "scope_key": "20200623152903A/PZPU2006.231/PZPU"
+        },
+        "confirmed_station_alias_56": {
+          "records": 1,
+          "scope_key": "20210908014746A/PBP22109.081/PBP2"
+        },
+        "confirmed_station_alias_57": {
+          "records": 1,
+          "scope_key": "20210908014746A/PZPU2109.081/PZPU"
+        },
+        "confirmed_station_alias_58": {
+          "records": 1,
+          "scope_key": "20220919180509A/PBP22209.191/PBP2"
+        },
+        "confirmed_station_alias_59": {
+          "records": 1,
+          "scope_key": "20220919180509A/PHPU2209.191/PHPU"
+        },
+        "confirmed_station_alias_60": {
+          "records": 1,
+          "scope_key": "20220919180509A/PZPU2209.191/PZPU"
+        },
+        "confirmed_station_alias_61": {
+          "records": 1,
+          "scope_key": "20220919180509A/RFPP2209.191/RFPP"
+        },
+        "confirmed_station_alias_62": {
+          "records": 1,
+          "scope_key": "20220922061608A/PBP22209.221/PBP2"
+        },
+        "confirmed_station_alias_63": {
+          "records": 1,
+          "scope_key": "20220922061608A/PHPU2209.221/PHPU"
+        },
+        "confirmed_station_alias_64": {
+          "records": 1,
+          "scope_key": "20220922061608A/PZPU2209.221/PZPU"
+        },
+        "confirmed_station_alias_65": {
+          "records": 1,
+          "scope_key": "20221211143132A/PBP22212.111/PBP2"
+        },
+        "confirmed_station_alias_66": {
+          "records": 1,
+          "scope_key": "20221211143132A/PZPU2212.111/PZPU"
+        },
+        "confirmed_station_alias_67": {
+          "records": 1,
+          "scope_key": "20231007050657A/LMPP2310.071/LMPP"
+        },
+        "confirmed_station_alias_68": {
+          "records": 1,
+          "scope_key": "20231007050657A/PBP22310.071/PBP2"
+        },
+        "confirmed_station_alias_69": {
+          "records": 1,
+          "scope_key": "20231007050657A/PHPU2310.071/PHPU"
+        },
+        "confirmed_station_alias_70": {
+          "records": 1,
+          "scope_key": "20231007050657A/PZPU2310.071/PZPU"
+        }
+      },
+      "expected_alias_count": 70,
+      "records": 70
+    },
+    "duration_convention": {
+      "n_minus_1_intervals": 20,
+      "n_samples": 1912
+    },
+    "duration_reconciliation": {
+      "discrepancies_before_normalization": 191,
+      "normalization_resolved": 153,
+      "rejections_after_normalization_without_prior_mismatch": 4,
+      "remaining_rejections": 32,
+      "unresolved_declared_duration_mismatches": 28
+    },
+    "peak_reconciliation": {
+      "accepted": 1937,
+      "accepted_with_warning": 4,
+      "decimal_tolerance_applied": 35,
+      "evaluated": 1964,
+      "header_peak_decimal_tolerance_applied": 33,
+      "header_peak_rejections": 3,
+      "header_peak_warnings": 4,
+      "rejected": 23
+    },
+    "quality_not_declared": 1964,
+    "sample_count_discrepancy": 1019,
+    "sample_count_discrepancy_channel_declarations": 1058,
+    "sample_count_normalization": {
+      "by_rows_removed": {
+        "1": 715,
+        "2": 260
+      },
+      "records": 975,
+      "terminal_duplicate_rows_removed": 1235
+    },
+    "station_name_normalization": 142
+  },
+  "artifact_hash_basis": {
+    "execution_report": "canonical_json_without_artifact_hashes",
+    "invalid_periods": "file_bytes",
+    "manifest": "canonical_json_without_artifact_hashes",
+    "matrix": "file_bytes",
+    "records": "file_bytes",
+    "series": "file_bytes"
+  },
+  "artifact_hashes": {
+    "execution_report": "be7b522099cde436177b9b3b58f4ad7fb953d3c02aec8441a73acad0bfb79460",
+    "invalid_periods": "fcfa146c86fdd2256488a165e1c8a3c29d5cae5c84d1f568e65a280d69c78c89",
+    "manifest": "aab33dcdbc06ca595724a843562bb5c56d879ba1a5e06943fcea2748fbe68c76",
+    "matrix": "1adc8eb5d7708071982be177f582788e840418456c2960bfd9ae7b6d18e1d1a2",
+    "records": "5503ab3bd926e9c2435f31ef00ca3805f50078d06fc224c5edbb8e331e11698b",
+    "series": "49c5ab7c5dfa355a762c7fb3e7edebac3fd627211bb0f2bada3c688cd16224d0"
+  },
+  "artifact_sizes": {
+    "execution_report": 34050,
+    "invalid_periods": 7024446,
+    "manifest": 24628426,
+    "matrix": 78450322,
+    "records": 372856,
+    "series": 366759
+  },
+  "artifact_sizes_bytes": {
+    "execution_report": 34050,
+    "invalid_periods": 7024446,
+    "manifest": 24628426,
+    "matrix": 78450322,
+    "records": 372856,
+    "series": 366759
+  },
+  "artifacts": {
+    "execution_report": {
+      "hash_basis": "canonical_json_without_artifact_hashes",
+      "path": "execution_report.json",
+      "sha256": "be7b522099cde436177b9b3b58f4ad7fb953d3c02aec8441a73acad0bfb79460",
+      "size_bytes": 34050
+    },
+    "invalid_periods": {
+      "column_count": 3,
+      "path": "psa_invalid_periods.csv",
+      "row_count": 126324,
+      "sha256": "fcfa146c86fdd2256488a165e1c8a3c29d5cae5c84d1f568e65a280d69c78c89",
+      "size_bytes": 7024446
+    },
+    "manifest": {
+      "path": "psa_manifest.json",
+      "sha256": "aab33dcdbc06ca595724a843562bb5c56d879ba1a5e06943fcea2748fbe68c76",
+      "size_bytes": 24628426
+    },
+    "matrix": {
+      "column_count": 5614,
+      "path": "psa_spectra.csv",
+      "row_count": 1000,
+      "sha256": "1adc8eb5d7708071982be177f582788e840418456c2960bfd9ae7b6d18e1d1a2",
+      "size_bytes": 78450322
+    },
+    "records": {
+      "column_count": 5,
+      "path": "psa_records.csv",
+      "row_count": 1871,
+      "sha256": "5503ab3bd926e9c2435f31ef00ca3805f50078d06fc224c5edbb8e331e11698b",
+      "size_bytes": 372856
+    },
+    "series": {
+      "column_count": 3,
+      "path": "psa_series.csv",
+      "row_count": 5613,
+      "sha256": "49c5ab7c5dfa355a762c7fb3e7edebac3fd627211bb0f2bada3c688cd16224d0",
+      "size_bytes": 366759
+    }
+  },
+  "configuration": {
+    "algorithm": "newmark_average_acceleration",
+    "damping": 0.05,
+    "local_conditioning": "none",
+    "minimum_period_rule": "T >= max(0.1 s, 10 * dt)",
+    "period_count": 1000,
+    "period_end": 5.0,
+    "period_start": 0.01,
+    "source_series": "source_declared_unspecified",
+    "tail_extension_s": 100.0,
+    "tail_relative_change_threshold": 0.01
+  },
+  "diagnostic_status_counts": {
+    "duration": {
+      "pass": 1932,
+      "rejected": 32
+    },
+    "peak_reconciliation": {
+      "pass": 1941,
+      "peak_mismatch": 23
+    },
+    "pga_link": {
+      "pass": 1941,
+      "peak_mismatch": 23
+    },
+    "pga_reconciliation": {
+      "pass": 1941,
+      "peak_mismatch": 23
+    },
+    "quality": {
+      "not_declared": 1964
+    },
+    "samples": {
+      "pass": 1914,
+      "rejected": 50
+    },
+    "sampling": {
+      "pass": 1940,
+      "rejected": 24
+    },
+    "selected_triad": {
+      "pass": 1943,
+      "rejected": 21
+    },
+    "source_quality": {
+      "not_declared": 1964
+    },
+    "triad": {
+      "pass": 1943,
+      "rejected": 21
+    },
+    "unit": {
+      "pass": 1964
+    }
+  },
+  "input_root": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos",
+  "invalid_period_entries": 126324,
+  "manifest_records": 1964,
+  "nan_cell_count": 126324,
+  "period_count": 1000,
+  "psa_cell_count": 5613000,
+  "psa_schema": "psa-v2",
+  "publication_counts": {
+    "invalid_period_entries": 126324,
+    "nan_cells": 126324,
+    "periods": 1000,
+    "psa_cells": 5613000,
+    "records": 1871,
+    "series": 5613
+  },
+  "publication_dir": "C:\\github\\pga_psa_preprocessing\\publicacoes_psa\\v0005",
+  "quality_state_distribution": {
+    "accepted": 1871,
+    "rejected": 93,
+    "review": 0
+  },
+  "raw_accelerograms": 1964,
+  "rejected_records": 93,
+  "rejection_reason_counts": {
+    "acceleration data contains a constant channel": 6,
+    "acceleration data contains a constant channel; declared sample count does not match the parsed acceleration rows": 3,
+    "declared duration does not match N or N-1 sampling intervals": 32,
+    "declared sample count does not match the parsed acceleration rows": 41,
+    "installation metadata conflict: conflicting declared peak metadata for channel C1; conflicting declared peak metadata for channel C2; conflicting declared peak metadata for channel C3; conflicting declared peak metadata for channel C4; conflicting declared peak metadata for channel C5; conflicting declared peak metadata for channel C6; conflicting declared peak metadata for channel C7; conflicting declared peak metadata for channel C8; conflicting declared peak metadata for channel C9": 6,
+    "reported PGA differs from the maximum absolute sample peak": 20,
+    "reported PGA differs from the maximum absolute sample peak; header peak differs from absolute sample peak": 3,
+    "sampling interval must satisfy 0 < dt <= 0.01 s": 24,
+    "selected triad must contain exactly one vertical channel": 11,
+    "unreadable horizontal orientation: HNZ": 1,
+    "unreadable horizontal orientation: NOOE": 1,
+    "unreadable horizontal orientation: NOOW": 1,
+    "unreadable horizontal orientation: S9OE": 1
+  },
+  "rejection_rule_counts": {
+    "duration": 32,
+    "parser": 0,
+    "peak_reconciliation": 23,
+    "pga_link": 0,
+    "sample_count": 44,
+    "samples": 6,
+    "sampling": 24,
+    "source_quality": 0,
+    "station_identity": 0,
+    "triad": 21,
+    "unit": 0
+  },
+  "relocations": [],
+  "resolved_tables": {
+    "19850919131742A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19850919131742A_0554188\\pgas_19850919131742A_0932884.xls",
+    "19850921013718A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19850921013718A_061431\\pgas_19850921013718A_061431.xls",
+    "19860430070718A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19860430070718A_064903\\pgas_19860430070718A_064903.xls",
+    "19870715071613A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19870715071613A_066437\\pgas_19870715071613A_066437.xls",
+    "19890425142900A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19890425142900A_068235\\pgas_19890425142900A_068235.xls",
+    "19930515030939A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19930515030939A_0610722\\pgas_19930515030939A_0610722.xls",
+    "19930515031156A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19930515031156A_0611223\\pgas_19930515031156A_0611223.xls",
+    "19930903123500A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19930903123500A_0613601\\pgas_19930903123500A_0613601.xls",
+    "19930910191254A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19930910191254A_0615744\\pgas_19930910191254A_0615744.xls",
+    "19931024075218A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19931024075218A_0617105\\pgas_19931024075218A_0617105.xls",
+    "19940704213643A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19940704213643A_0618935\\pgas_19940704213643A_0618935.xls",
+    "19941210161740A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19941210161740A_0620860\\pgas_19941210161740A_0620860.xls",
+    "19950914140430A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19950914140430A_0622645\\pgas_19950914140430A_0622645.xls",
+    "19951009153551A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19951009153551A_01023737\\pgas_19951009153551A_01023737.xls",
+    "19951012165304A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19951012165304A_062423\\pgas_19951012165304A_062423.xls",
+    "19960225030813A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19960225030813A_0635758\\pgas_19960225030813A_0635758.xls",
+    "19960319171239A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19960319171239A_0637433\\pgas_19960319171239A_0637433.xls",
+    "19960715212338A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19960715212338A_0639467\\pgas_19960715212338A_0639467.xls",
+    "19970111202827A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19970111202827A_0641579\\pgas_19970111202827A_0641579.xls",
+    "19970522075055A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19970522075055A_0643942\\pgas_19970522075055A_0643942.xls",
+    "19970719142204A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19970719142204A_0644929\\pgas_19970719142204A_0644929.xls",
+    "19971216114829A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19971216114829A_0646151\\pgas_19971216114829A_0646151.xls",
+    "19980110082010A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19980110082010A_0717510\\pgas_19980110082010A_0717510.xls",
+    "19980203030201A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19980203030201A_0718292\\pgas_19980203030201A_0718292.xls",
+    "19980607232016A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19980607232016A_0719339\\pgas_19980607232016A_0719339.xls",
+    "19990615204207A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19990615204207A_0724404\\pgas_19990615204207A_0724404.xls",
+    "19990621174305A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19990621174305A_0726889\\pgas_19990621174305A_0726889.xls",
+    "19990930163114A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\19990930163114A_0727608\\pgas_19990930163114A_0727608.xls",
+    "20000721061339A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20000721061339A_0750651\\pgas_20000721061339A_0750651.xls",
+    "20000809114147A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20000809114147A_0752903\\pgas_20000809114147A_0752903.xls",
+    "20010109014614A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20010109014614A_081758\\pgas_20010109014614A_081758.xls",
+    "20011008033919A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20011008033919A_082134\\pgas_20011008033919A_082134.xls",
+    "20011128143236A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20011128143236A_0839759\\pgas_20011128143236A_0839759.xls",
+    "20020418050245A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20020418050245A_0840465\\pgas_20020418050245A_0840465.xls",
+    "20020418175719A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20020418175719A_01459293\\pgas_20020418175719A_01459293.xls",
+    "20030122020634A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20030122020634A_01515770\\pgas_20030122020634A_01515770.xls",
+    "20040101233149A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20040101233149A_0150561\\pgas_20040101233149A_0150561.xls",
+    "20040614225421A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20040614225421A_0151969\\pgas_20040614225421A_0151969.xls",
+    "20081016194122A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20081016194122A_0151827\\pgas_20081016194122A_0151827.xls",
+    "20100630072227A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20100630072227A_0152094\\pgas_20100630072227A_0152094.xls",
+    "20111211014725A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20111211014725A_01523396\\pgas_20111211014725A_01523396.xls",
+    "20120121184715A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20120121184715A_01526730\\pgas_20120121184715A_01526730.xls",
+    "20120320180247A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20120320180247A_01527951\\pgas_20120320180247A_01527951.xls",
+    "20120402173642A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20120402173642A_01531958\\pgas_20120402173642A_01531958.xls",
+    "20120411225510A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20120411225510A_01533102\\pgas_20120411225510A_01533102.xls",
+    "20120501224335A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20120501224335A_01536903\\pgas_20120501224335A_01536903.xls",
+    "20121107163551A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20121107163551A_01538141\\pgas_20121107163551A_01538141.xls",
+    "20121115092022A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20121115092022A_01540441\\pgas_20121115092022A_01540441.xls",
+    "20130821123830A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20130821123830A_01541897\\pgas_20130821123830A_01541897.xls",
+    "20130907001328A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20130907001328A_097851\\pgas_20130907001328A_097851.xls",
+    "20140418142723A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20140418142723A_0914505\\pgas_20140418142723A_0914505.xls",
+    "20140508170016A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20140508170016A_0918638\\pgas_20140508170016A_0918638.xls",
+    "20140510073601A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20140510073601A_0920267\\pgas_20140510073601A_0920267.xls",
+    "20140531115349A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20140531115349A_0923865\\pgas_20140531115349A_0923865.xls",
+    "20140707112358A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20140707112358A_0923382\\pgas_20140707112358A_0923382.xls",
+    "20150222142316A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20150222142316A_0925323\\pgas_20150222142316A_0925323.xls",
+    "20160121180650A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20160121180650A_0934462\\pgas_20160121180650A_0934462.xls",
+    "20160425070709A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20160425070709A_0934557\\pgas_20160425070709A_0934557.xls",
+    "20160427125119A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20160427125119A_0935965\\pgas_20160427125119A_0935965.xls",
+    "20160508073359A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20160508073359A_0936873\\pgas_20160508073359A_0936873.xls",
+    "20160607105136A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20160607105136A_0938532\\pgas_20160607105136A_0938532.xls",
+    "20170908044917A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20170908044917A_0939924\\pgas_20170908044917A_0939924.xls",
+    "20170919181440A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20170919181440A_0944477\\pgas_20170919181440A_0944477.xls",
+    "20170923125304A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20170923125304A_0949983\\pgas_20170923125304A_0949983.xls",
+    "20180216233939A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20180216233939A_0952942\\pgas_20180216233939A_0952942.xls",
+    "20180219065658A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20180219065658A_0956837\\pgas_20180219065658A_0956837.xls",
+    "20190201161412A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20190201161412A_01216161\\pgas_20190201161412A_01216161.xls",
+    "20190530090332A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20190530090332A_01218320\\pgas_20190530090332A_01218320.xls",
+    "20191120042706A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20191120042706A_01219462\\pgas_20191120042706A_01219462.xls",
+    "20200105044049A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20200105044049A_01220760\\pgas_20200105044049A_01220760.xls",
+    "20200623152903A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20200623152903A_01222404\\pgas_20200623152903A_01222404.xls",
+    "20210908014746A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20210908014746A_01229789\\pgas_20210908014746A_01229789.xls",
+    "20211222232257A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20211222232257A_01233889\\pgas_20211222232257A_01233889.xls",
+    "20220216071223A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20220216071223A_0123579\\pgas_20220216071223A_0123579.xls",
+    "20220919180509A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20220919180509A_0123680\\pgas_20220919180509A_0123680.xls",
+    "20220922061608A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20220922061608A_01246856\\pgas_20220922061608A_01246856.xls",
+    "20221211143132A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20221211143132A_0125095\\pgas_20221211143132A_0125095.xls",
+    "20230517230159A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20230517230159A_01252768\\pgas_20230517230159A_01252768.xls",
+    "20230714092901A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20230714092901A_01254191\\pgas_20230714092901A_01254191.xls",
+    "20231007050657A": "C:\\Users\\galdi\\OneDrive\\Projetos de Pesquisa\\2022 Project Mexico Earthquake Analysis\\recoleta de acelerogramos\\20231007050657A_01255348\\pgas_20231007050657A_01255348.xls"
+  },
+  "review_records": 0,
+  "schema": "psa-execution-report-v2",
+  "serialization_policy": {
+    "finite_format": ".12g",
+    "nan": "NaN"
+  },
+  "series_count": 5613,
+  "status": "published",
+  "storage_budget": {
+    "artifact_sizes_bytes": {
+      "execution_report": 34050,
+      "invalid_periods": 7024446,
+      "manifest": 24628426,
+      "matrix": 78450322,
+      "records": 372856,
+      "series": 366759
+    },
+    "limit_bytes": 104857600,
+    "limit_mib": "100.000000",
+    "total_bytes": 110876859,
+    "total_mib": "105.740413",
+    "within_limit": true
+  },
+  "version": "v0005"
+}
