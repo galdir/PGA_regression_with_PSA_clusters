@@ -249,7 +249,12 @@ def test_prepare_data_v2_loads_valid_fixture_and_preserves_hashes(tmp_path: Path
         for p in [pga_path, *sorted(psa_dir.iterdir())]
     }
 
-    result = prepare_data(use_v2=True, pga_path=str(pga_path), psa_v2_dir=str(psa_dir))
+    result = prepare_data(
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config={"run_split": False},
+    )
 
     assert len(result.eligible_df) == 2
     assert result.diagnostics["counts"]["catalog_records"] == 2
@@ -273,7 +278,7 @@ def test_prepare_data_v2_runs_without_modeling_modules(tmp_path: Path):
             (
                 "import sys; "
                 "from data_preparation import prepare_data; "
-                f"prepare_data(use_v2=True, pga_path={str(pga_path)!r}, psa_v2_dir={str(psa_dir)!r}); "
+                f"prepare_data(use_v2=True, pga_path={str(pga_path)!r}, psa_v2_dir={str(psa_dir)!r}, prep_config={{'run_split': False}}); "
                 "assert 'modeling' not in sys.modules; "
                 "assert 'tensorflow' not in sys.modules; "
                 "assert 'run_tuning' not in sys.modules"
@@ -292,7 +297,7 @@ def test_prepare_data_v2_defaults_to_v0005_without_picking_newer_version(
     monkeypatch.setattr("config.RAW_EARTHQUAKES_PGA_PATH", str(pga_path))
     monkeypatch.setattr("config.DEFAULT_PSA_V2_DIR", str(psa_v5))
 
-    result = prepare_data(use_v2=True)
+    result = prepare_data(use_v2=True, prep_config={"run_split": False})
     assert result.diagnostics["publication_version"] == "v0005"
     assert Path(result.diagnostics["psa_dir"]) == psa_v5
 
@@ -439,7 +444,12 @@ def test_prepare_data_v2_preserves_distinct_files_same_station_and_event(tmp_pat
     ]
     pga_path, psa_dir = build_v2_fixture(tmp_path, pga_rows=rows)
 
-    result = prepare_data(use_v2=True, pga_path=str(pga_path), psa_v2_dir=str(psa_dir))
+    result = prepare_data(
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config={"run_split": False},
+    )
 
     assert list(result.eligible_df["record_id"]) == ["EV1/STA1_01", "EV1/STA1_02"]
     assert result.diagnostics["counts"]["eligible_records"] == 2
@@ -482,7 +492,12 @@ def test_prepare_data_v2_mw_coherence_and_original_magnitude_preserved(tmp_path:
         _make_pga_row("EV_NO_MW/STA1_01", "EV_NO_MW", "STA1", "STA1_01", gcmt_mw=None),
     ]
     pga_path, psa_dir = build_v2_fixture(tmp_path / "ok", pga_rows=rows_ok)
-    result = prepare_data(use_v2=True, pga_path=str(pga_path), psa_v2_dir=str(psa_dir))
+    result = prepare_data(
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config={"run_split": False},
+    )
 
     assert list(result.eligible_df["record_id"]) == ["EV_OK/STA1_01"]
     assert float(result.eligible_df.loc[0, "magnitude"]) == 6.0
@@ -528,7 +543,12 @@ def test_prepare_data_v2_deduplicates_multi_reason_exclusions_and_fails_on_empty
     ]
     pga_path, psa_dir = build_v2_fixture(tmp_path / "multi", pga_rows=rows)
 
-    result = prepare_data(use_v2=True, pga_path=str(pga_path), psa_v2_dir=str(psa_dir))
+    result = prepare_data(
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config={"run_split": False},
+    )
 
     assert result.diagnostics["counts"]["catalog_records"] == 2
     assert result.diagnostics["counts"]["records_with_mw"] == 1

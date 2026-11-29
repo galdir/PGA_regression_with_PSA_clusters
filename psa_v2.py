@@ -17,6 +17,8 @@ import numpy as np
 import pandas as pd
 
 import config
+from known_station_split import split_events_known_stations
+from preprocessing import remove_outliers
 
 REQUIRED_PSA_ARTIFACTS: dict[str, str] = {
     "manifest": "psa_manifest.json",
@@ -66,6 +68,10 @@ class PreparedData:
     psa_bundle: PsaV2Bundle
     exclusions_df: pd.DataFrame
     diagnostics: dict[str, Any]
+    train_pre_lof_df: pd.DataFrame | None = None
+    train_df: pd.DataFrame | None = None
+    test_df: pd.DataFrame | None = None
+    split_info: dict[str, Any] | None = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -774,9 +780,10 @@ def prepare_v2_population(
     *,
     pga_path: str | Path | None = None,
     psa_v2_dir: str | Path | None = None,
+    random_state: int | None = None,
     prep_config: dict[str, Any] | None = None,
 ) -> PreparedData:
-    """Executa carregamento, validação, vínculo e elegibilidade pré-split no contrato v2.
+    """Executa carregamento, validação, vínculo, elegibilidade e split no contrato v2.
 
     Parâmetros
     ----------
@@ -786,20 +793,27 @@ def prepare_v2_population(
     psa_v2_dir:
         Diretório da publicação PSA v2. Quando omitido, usa
         ``prep_config['psa_v2_dir']`` ou ``config.DEFAULT_PSA_V2_DIR`` (``v0005``).
+    random_state:
+        Semente experimental para o desempate determinístico do split
+        (padrão: ``prep_config['random_state']`` ou ``config.RANDOM_STATE``).
     prep_config:
-        Dicionário opcional de configuração com chaves ``'pga_path'`` e
-        ``'psa_v2_dir'``.
+        Dicionário opcional de configuração com chaves ``'pga_path'``,
+        ``'psa_v2_dir'``, ``'random_state'``, ``'run_split'`` (padrão ``True``),
+        ``'test_event_count'`` (padrão ``13``) e ``'target_test_ratio'``
+        (padrão ``0.2``).
 
     Retorno
     -------
     PreparedData
         Objeto estruturado com ``eligible_df``, ``catalog_df``, ``psa_bundle``,
-        ``exclusions_df`` e ``diagnostics``.
+        ``exclusions_df``, ``diagnostics`` e, quando ``run_split=True``,
+        ``train_pre_lof_df``, ``train_df``, ``test_df`` e ``split_info``.
 
     Exceções
     --------
-    FileNotFoundError, ValueError
-        Propagadas das etapas de validação dos insumos, vínculo ou elegibilidade.
+    FileNotFoundError, ValueError, RuntimeError
+        Propagadas das etapas de validação dos insumos, vínculo,
+        elegibilidade ou resolução/validação do split.
     """
     cfg = dict(prep_config or {})
     resolved_pga_path = Path(
@@ -808,6 +822,12 @@ def prepare_v2_population(
     resolved_psa_dir = Path(
         psa_v2_dir or cfg.get("psa_v2_dir") or config.DEFAULT_PSA_V2_DIR
     )
+    resolved_random_state = (
+        cfg.get("random_state", config.RANDOM_STATE)
+        if random_state is None
+        else random_state
+    )
+    run_split = bool(cfg.get("run_split", True))
 
     psa_bundle = load_and_validate_psa_v2(resolved_psa_dir)
     catalog_df, pga_hash = load_and_validate_pga_catalog(resolved_pga_path)
@@ -820,6 +840,59 @@ def prepare_v2_population(
     mw_finite_count = int(
         _is_finite_numeric(catalog_df[config.ANALYSIS_MAGNITUDE_COLUMN]).sum()
     )
+    counts: dict[str, Any] = {
+        "catalog_records": int(len(catalog_df)),
+        "records_with_mw": mw_finite_count,
+        "eligible_records": int(len(eligible_df)),
+        "eligible_events": int(eligible_df["seismic_id"].nunique()),
+        "eligible_stations": int(eligible_df["station_key"].nunique()),
+        "excluded_records": int(len(exclusions_df)),
+        "excluded_by_reason": reason_counts,
+        "psa_accepted_records": int(len(psa_bundle.records_df)),
+        "psa_series": int(len(psa_bundle.series_df)),
+        "psa_periods": int(len(psa_bundle.spectra_df)),
+        "psa_nan_cells": int(len(psa_bundle.invalid_periods_df)),
+    }
+
+    train_pre_lof_df: pd.DataFrame | None = None
+    train_df: pd.DataFrame | None = None
+    test_df: pd.DataFrame | None = None
+    split_info: dict[str, Any] | None = None
+
+    if run_split:
+        test_event_count = cfg.get("test_event_count", config.V2_TEST_EVENT_COUNT)
+        target_test_ratio = cfg.get("target_test_ratio", config.V2_TARGET_TEST_RATIO)
+        train_pre_lof_df, test_df, split_info = split_events_known_stations(
+            eligible_df,
+            test_event_count=test_event_count,
+            target_test_ratio=target_test_ratio,
+            random_state=resolved_random_state,
+        )
+        if len(train_pre_lof_df) > 1:
+            # Limita n_neighbors ao máximo disponível em amostras sintéticas pequenas;
+            # na população v0005 (1.318 registros de treino) preserva o padrão de 200.
+            n_neighbors = min(config.V2_LOF_N_NEIGHBORS, len(train_pre_lof_df) - 1)
+            train_df = remove_outliers(
+                train_pre_lof_df,
+                features=config.V2_OUTLIER_FEATURES,
+                n_neighbors=n_neighbors,
+            )
+        else:
+            train_df = train_pre_lof_df.copy().reset_index(drop=True)
+
+        counts.update(
+            {
+                "train_pre_lof_records": int(len(train_pre_lof_df)),
+                "train_post_lof_records": int(len(train_df)),
+                "lof_removed_records": int(len(train_pre_lof_df) - len(train_df)),
+                "test_records": int(len(test_df)),
+                "train_events": split_info["counts"]["train_events"],
+                "test_events": split_info["counts"]["test_events"],
+                "train_stations": split_info["counts"]["train_stations"],
+                "test_stations": split_info["counts"]["test_stations"],
+            }
+        )
+
     diagnostics: dict[str, Any] = {
         "publication_version": psa_bundle.version,
         "pga_path": str(resolved_pga_path),
@@ -829,20 +902,10 @@ def prepare_v2_population(
             "pga_catalog": pga_hash,
             **psa_bundle.artifact_hashes,
         },
-        "counts": {
-            "catalog_records": int(len(catalog_df)),
-            "records_with_mw": mw_finite_count,
-            "eligible_records": int(len(eligible_df)),
-            "eligible_events": int(eligible_df["seismic_id"].nunique()),
-            "eligible_stations": int(eligible_df["station_key"].nunique()),
-            "excluded_records": int(len(exclusions_df)),
-            "excluded_by_reason": reason_counts,
-            "psa_accepted_records": int(len(psa_bundle.records_df)),
-            "psa_series": int(len(psa_bundle.series_df)),
-            "psa_periods": int(len(psa_bundle.spectra_df)),
-            "psa_nan_cells": int(len(psa_bundle.invalid_periods_df)),
-        },
+        "counts": counts,
     }
+    if split_info is not None:
+        diagnostics["split"] = split_info
 
     return PreparedData(
         eligible_df=eligible_df,
@@ -850,4 +913,8 @@ def prepare_v2_population(
         psa_bundle=psa_bundle,
         exclusions_df=exclusions_df,
         diagnostics=diagnostics,
+        train_pre_lof_df=train_pre_lof_df,
+        train_df=train_df,
+        test_df=test_df,
+        split_info=split_info,
     )

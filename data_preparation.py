@@ -8,7 +8,8 @@ sem depender dos módulos de modelagem, tuning ou execução em linha de comando
 
 Pré-requisitos e entradas
 -------------------------
-- Dependências do ambiente instaladas (``pandas``, ``numpy``, ``scikit-learn``).
+- Dependências do ambiente instaladas (``pandas``, ``numpy``, ``scikit-learn``,
+  ``scipy`` com solver MILP HiGHS em ``scipy.optimize.milp``).
 - **Caminho PSA v2 / v0005 (recomendado)**: ativado explicitamente por
   ``use_v2=True``, ``psa_v2_dir`` ou ``prep_config``. Lê o Catálogo PGA
   (padrão: ``config.RAW_EARTHQUAKES_PGA_PATH``) e o diretório da publicação PSA
@@ -32,7 +33,10 @@ Caminho PSA v2 (v0005 por padrão, retorna ``PreparedData`` sem exigir clusters)
 
     prepared = prepare_data(use_v2=True)
     df_eligible = prepared.eligible_df
-    df_exclusions = prepared.exclusions_df
+    df_train_pre_lof = prepared.train_pre_lof_df
+    df_train = prepared.train_df
+    df_test = prepared.test_df
+    split_info = prepared.split_info
     counts = prepared.diagnostics["counts"]
 
 Adaptador legado transitório (consumidores ainda em migração):
@@ -49,19 +53,33 @@ Saída e efeitos observáveis
   ``gcmt_mw`` como magnitude da análise e preservando ``magnitude`` e
   ``magnitude_type`` originais), ``catalog_df``, ``psa_bundle``,
   ``exclusions_df`` (um registro por ``record_id`` excluído, sem duplicar
-  contagem por múltiplos motivos) e ``diagnostics`` (versão, hashes dos 7
-  insumos e contagens de catálogo, ``gcmt_mw``, elegíveis e exclusões).
+  contagem por múltiplos motivos), ``diagnostics`` (versão, hashes dos 7
+  insumos, contagens e resumo do split) e, por padrão (``run_split=True``),
+  ``train_pre_lof_df``, ``train_df``, ``test_df`` e ``split_info``.
+- O split agrupa Eventos indivisíveis por ``seismic_id``, fixa por padrão
+  ``test_event_count=13`` (configurável via ``prep_config``), minimiza o desvio
+  absoluto para ``target_test_ratio=0.2``, garante estações do teste contidas
+  nas estações do treino pré-LOF e desempata deterministicamente com
+  ``numpy.random.PCG64(random_state)`` (padrão ``42``) por preferência sucessiva
+  por treino na ordem permutada. O LOF atua apenas sobre ``train_df``, sem
+  refazer o split nem alterar ``train_pre_lof_df`` ou ``test_df``.
 - No adaptador legado, retorna ``(df_train_clean, df_test)``.
 
-Política de transição e falhas
-------------------------------
+Política de transição, limites e falhas
+---------------------------------------
 - A coexistência entre o adaptador legado e o contrato v0005 é explícita:
   não há detecção automática de formato nem fallback silencioso.
+- **Limite metodológico do split**: a divisão avalia novos Eventos em
+  estações conhecidas (com histórico no treino); não demonstra generalização
+  para estações nunca observadas.
 - No caminho v2, ausência de artefatos, divergência de hash, identidade vazia ou
   duplicada, inconsistência entre ``NaN`` e ``psa_invalid_periods.csv``,
   conflito de identidade ou mistura/contradição de ``gcmt_mw`` no mesmo
-  ``seismic_id``, ou amostra elegível vazia levantam ``FileNotFoundError`` ou
-  ``ValueError`` com diagnóstico explícito.
+  ``seismic_id``, amostra elegível vazia, parâmetros inválidos ou entrada
+  inviável para o split levantam ``FileNotFoundError`` ou ``ValueError`` sem
+  relaxar cobertura nem reduzir Eventos de teste.
+- Indisponibilidade de ``scipy.optimize.milp``, falha operacional do solver ou
+  ausência de comprovação do ótimo global levantam ``RuntimeError``.
 """
 
 from __future__ import annotations
@@ -228,14 +246,15 @@ def prepare_data(
             raise ValueError(
                 "Não informe 'psa_path' legado junto com o contrato PSA v2."
             )
-        if cluster_col is not None or random_state is not None:
+        if cluster_col is not None:
             raise ValueError(
-                "Nesta etapa pré-split do contrato PSA v2, 'cluster_col' e "
-                "'random_state' não são aceitos."
+                "Nesta etapa do contrato PSA v2, 'cluster_col' ainda não é aceito "
+                "(perfis e clusters serão entregues no próximo ticket)."
             )
         return prepare_v2_population(
             pga_path=pga_path,
             psa_v2_dir=psa_v2_dir,
+            random_state=random_state,
             prep_config=prep_config,
         )
 

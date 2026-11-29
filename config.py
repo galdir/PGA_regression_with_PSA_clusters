@@ -35,6 +35,14 @@ V2_MODEL_NUM_FEATURES = [
     'source_off_shore'
 ]
 
+# Features usadas na detecção de Outliers no contrato v2
+V2_OUTLIER_FEATURES = V2_MODEL_NUM_FEATURES + ['peak_ground_acceleration']
+
+# Configuração padrão do split em estações conhecidas (contrato v2)
+V2_TEST_EVENT_COUNT = 13
+V2_TARGET_TEST_RATIO = 0.2
+V2_LOF_N_NEIGHBORS = 200
+
 # Atributos brutos exigidos antes da engenharia de atributos no contrato v2
 V2_REQUIRED_RAW_FEATURES = [
     'calculated_epicentral_distance',
