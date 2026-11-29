@@ -1,41 +1,98 @@
-"""
-Módulo principal de execução do pipeline de Machine Learning para predição de PGA.
+"""Módulo principal de execução do pipeline de Machine Learning para predição de PGA.
 
-Este projeto testa a hipótese de que a utilização de dados de clusterização 
-baseados na forma dos sinais de Aceleração Pseudo-Espectral (PSA) das estações 
-sísmicas ajuda a reduzir o erro de predição da Aceleração de Pico no Solo 
-(PGA - Peak Ground Acceleration).
+Objetivo
+--------
+Orquestrar o treinamento e a avaliação dos modelos de regressão (Regressão Linear,
+Regressão Polinomial, ElasticNet, Random Forest, XGBoost e DNN) comparando o
+cenário base (sem clusters) com as quatro representações espectrais de cluster
+sobre o contrato PSA v2 (``publicacoes_psa/v0005`` por padrão).
 
-O fluxo orquestrado por este script inclui:
-1. Carregamento e cruzamento dos dados brutos (PGA e PSA).
-2. Engenharia de atributos (Feature Engineering).
-3. Separação de Treino/Teste agrupada por terremoto (para evitar vazamento de dados).
-4. Remoção de outliers exclusivamente no conjunto de treino.
-5. Processamento de espectros PSA e geração de features de clusterização (KMeans).
-6. Treinamento e avaliação de vários modelos (Regressão Linear, Random Forest, XGBoost, DNN),
-   comparando o desempenho dos modelos "Base" (sem PSA) contra os modelos "Com Cluster".
-7. Salvamento dos modelos treinados, métricas de avaliação e visualizações comparativas.
+Pré-requisitos e entradas
+-------------------------
+- Catálogo PGA (padrão: ``config.RAW_EARTHQUAKES_PGA_PATH``) e diretório da
+  publicação PSA v2 (padrão: ``config.DEFAULT_PSA_V2_DIR`` = ``publicacoes_psa/v0005``).
+- Os dados são preparados exclusivamente via ``data_preparation.prepare_data(use_v2=True, ...)``,
+  usando ``gcmt_mw`` como magnitude da análise (preservando ``magnitude`` e
+  ``magnitude_type`` originais como metadados), ``seismic_id`` como identidade de
+  Evento/grupo e perfis/clusters calculados apenas com o histórico de treino
+  pré-LOF (sem uso de PSA de teste).
+- Os caminhos de salvamento e carregamento vinculam os modelos ao
+  ``ExperimentContext`` (``.meta.json``) e rejeitam artefatos antigos sem vínculo
+  ou gerados sob outro experimento/magnitude/split.
 
-Como executar:
+Como executar
+-------------
+.. code-block:: bash
+
     python main.py
+
+Saída e efeitos observáveis
+---------------------------
+- Persiste o contexto do experimento (``experiment_context/``), a tabela de
+  métricas (``experiments_results.csv``), os pipelines treinados vinculados por
+  ``.meta.json`` (``trained_pipelines/``) e as visualizações comparativas
+  (usando ``gcmt_mw`` na análise de erro por magnitude).
+- Quando ``LOAD_TRAINED_MODELS=True``, recarrega os pipelines exigindo vínculo
+  compatível com o ``ExperimentContext`` atual; artefatos legados sem
+  ``.meta.json`` ou com divergência de ``context_hash``/magnitude são rejeitados
+  com ``ValueError`` orientando o retreinamento.
+
+Nota metodológica
+-----------------
+Esta migração não altera hiperparâmetros, métricas ou a validação interna da
+DNN (``GroupShuffleSplit`` agrupado por ``seismic_id``) nem reajusta LOF/clusters
+dentro de folds.
 """
 
+from __future__ import annotations
+
+import json
 import os
-os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
+
+os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
+
+from pathlib import Path
 import random
+from typing import Any, Callable
+
 import numpy as np
+import pandas as pd
+from scipy import stats
+from sklearn.metrics import r2_score, root_mean_squared_error
+from sklearn.model_selection import GroupShuffleSplit
+from sklearn.pipeline import Pipeline
 import tensorflow as tf
+from tensorflow.keras.callbacks import EarlyStopping
 
 import config
-from data_loader import load_pga_data, load_psa_data, get_common_records, get_psa_station_earthquake_ids
-from preprocessing import split_train_test_by_earthquake, create_features, remove_outliers
-from clustering import split_psa_columns, calculate_psa_means, generate_clusters, add_clusters
+from data_preparation import (
+    PreparedData,
+    build_experiment_context,
+    prepare_data,
+    save_experiment_context,
+)
+from evaluation import (
+    load_pipelines,
+    model_experiment,
+    save_experiments_results,
+    save_pipelines,
+)
+from modeling import (
+    build_dnn_model,
+    build_elasticnet,
+    build_linear_regression,
+    build_polynomial_regression,
+    build_random_forest,
+    build_xgboost,
+    get_preprocessor,
+)
 
-def set_global_seeds(seed: int):
+
+def set_global_seeds(seed: int) -> None:
     """Define as sementes globais para garantir reprodutibilidade (Determinismo)."""
-    os.environ['PYTHONHASHSEED'] = str(seed)
-    os.environ['TF_DETERMINISTIC_OPS'] = '1'
-    os.environ['TF_CUDNN_DETERMINISTIC'] = '1'
+    os.environ["PYTHONHASHSEED"] = str(seed)
+    os.environ["TF_DETERMINISTIC_OPS"] = "1"
+    os.environ["TF_CUDNN_DETERMINISTIC"] = "1"
     random.seed(seed)
     np.random.seed(seed)
     tf.random.set_seed(seed)
@@ -43,315 +100,476 @@ def set_global_seeds(seed: int):
     tf.keras.utils.set_random_seed(seed)
     tf.config.experimental.enable_op_determinism()
 
-def main():
-    set_global_seeds(config.RANDOM_STATE)
-    print("1. Carregando os dados...")
-    df_pga = load_pga_data(config.RAW_EARTHQUAKES_PGA_PATH)
-    df_psa = load_psa_data(config.RAW_EARTHQUAKES_PSA_PATH)
-    psa_ids = get_psa_station_earthquake_ids(df_psa)
-    print(f"   -> Total de registros PGA originais: {len(df_pga)}")
-    print(f"   -> Total de registros PSA originais (estações-terremoto únicas): {len(psa_ids)}")
-    print(f"   -> Terremotos únicos na base PGA: {df_pga['earthquake_id'].nunique()}")
-    
-    # Verificação de registros ausentes como no notebook original
-    pga_ids = set(df_pga['station_earthquakeid'])
-    missing_in_pga = psa_ids - pga_ids
-    missing_in_psa = pga_ids - psa_ids
-    print(f"   -> Registros em PSA mas ausentes em PGA: {len(missing_in_pga)}")
-    print(f"   -> Registros em PGA mas ausentes em PSA: {len(missing_in_psa)}")
-    
-    print("\n2. Filtrando registros comuns entre PGA e PSA...")
-    df_pga_common = get_common_records(df_pga, df_psa)
-    print(f"   -> Total de registros PGA após filtro: {len(df_pga_common)}")
-    
-    print("\n3. Aplicando Engenharia de Atributos (Feature Engineering)...")
-    df_pga_common = create_features(df_pga_common)
-    print("   -> Novas features criadas com sucesso para o conjunto completo.")
-    
-    print("\n4. Realizando o split (Treino/Teste) agrupado por earthquake_id...")
-    df_train, df_test = split_train_test_by_earthquake(
-        df_pga_common, 
-        test_size=0.2, 
-        random_state=config.RANDOM_STATE
-    )
-    total_records = len(df_pga_common)
-    print(f"   -> Total records: {total_records}")
-    print(f"   -> Train records: {len(df_train)} ({len(df_train)/total_records:.1%})")
-    print(f"   -> Test records: {len(df_test)} ({len(df_test)/total_records:.1%})")
-    
-    # Verificações de vazamento de dados (Data Leakage)
-    train_eqs = df_train['earthquake_id'].nunique()
-    test_eqs = df_test['earthquake_id'].nunique()
-    overlap = set(df_train['earthquake_id']).intersection(set(df_test['earthquake_id']))
-    print(f"   -> Terremotos únicos - Treino: {train_eqs} | Teste: {test_eqs}")
-    print(f"   -> Sobreposição de terremotos entre Treino e Teste (deve ser 0): {len(overlap)}")
-    
-    # Estatísticas das novas features
-    print("   -> Distribuição das novas features (Conjunto de Treino):")
-    if 'magnitude_cat' in df_train.columns:
-        print(f"      - Categorias de Magnitude:\n{df_train['magnitude_cat'].value_counts().to_string()}")
-    if 'depth_cat' in df_train.columns:
-        print(f"      - Categorias de Profundidade:\n{df_train['depth_cat'].value_counts().to_string()}")
-    
-    print("\n5. Removendo Outliers (Apenas no conjunto de Treino)...")
-    df_train_clean = remove_outliers(
-        df_train, 
-        features=config.OUTLIER_FEATURES, 
-        n_neighbors=200
-    )
-    print(f"   -> Tamanho do Treino após remoção de outliers: {len(df_train_clean)}")
-    outliers_removidos = len(df_train) - len(df_train_clean)
-    perc_outliers = (outliers_removidos / len(df_train)) * 100
-    print(f"   -> Foram removidos {outliers_removidos} outliers do conjunto de treino ({perc_outliers:.2f}%).")
-    
-    print("\n6. Processando e Clusterizando os dados de PSA...")
-    train_ids = df_train['earthquake_id'].unique()
-    test_ids = df_test['earthquake_id'].unique()
-    
-    print("   -> Separando colunas PSA entre treino e teste...")
-    df_psa_train, df_psa_test = split_psa_columns(df_psa, train_ids, test_ids)
-    print(f"      - Total colunas originais PSA: {len(df_psa.columns)}")
-    print(f"      - Colunas PSA destinadas ao Treino: {len(df_psa_train.columns)}")
-    print(f"      - Colunas PSA destinadas ao Teste: {len(df_psa_test.columns)}")
-    
-    print("   -> Calculando médias espectrais (V, EW, NS)...")
-    train_means = calculate_psa_means(df_psa_train)
-    test_means = calculate_psa_means(df_psa_test)
-    
-    # Mapeamento das chaves das médias para os nomes das colunas definidos no config
-    cluster_mapping = {
-        'spectral_coefs': 'clusters_spectral_coefs',
-        'spectral_means': 'clusters_spectral_means',
-        'spectral_horiz_means': 'clusters_spectral_horiz_means',
-        'spectral_vert_means': 'clusters_spectral_vert_means'
-    }
-    
-    print("   -> Gerando e atribuindo clusters (KMeans com K dinâmico)...")
-    for mean_key, cluster_col in cluster_mapping.items():
-        k_val = config.OPTIMAL_K_VALUES.get(mean_key, 4)
-        print(f"      - Processando '{cluster_col}' com K={k_val}...")
-        clusters_dict = generate_clusters(
-            train_means[mean_key], 
-            test_means[mean_key], 
-            k=k_val, 
-            random_state=config.RANDOM_STATE
-        )
-        df_train_clean, lost_train = add_clusters(df_train_clean, clusters_dict, cluster_col)
-        df_test, lost_test = add_clusters(df_test, clusters_dict, cluster_col)
-        if lost_train or lost_test:
-            print(f"        * Aviso: {len(lost_train)} estações órfãs (sem cluster) no treino e {len(lost_test)} no teste.")
-            if lost_train: print(f"          - Órfãs no Treino: {lost_train}")
-            if lost_test: print(f"          - Órfãs no Teste: {lost_test}")
-        
-    print("   -> Clusterização concluída. Datasets de treino e teste agora possuem as features de cluster.")
 
-    print("\n7. Preparando para Modelagem...")
-    from modeling import (
-        get_preprocessor, build_linear_regression, build_polynomial_regression, 
-        build_elasticnet, build_random_forest, build_xgboost, build_dnn_model
-    )
-    from evaluation import model_experiment, save_pipelines, save_experiments_results
-    import os
-    import json
-    from sklearn.model_selection import GroupShuffleSplit
-    from tensorflow.keras.callbacks import EarlyStopping
-    from sklearn.metrics import root_mean_squared_error, r2_score
-    from scipy import stats
-    import numpy as np
-    from sklearn.pipeline import Pipeline
-    
-    def get_tuned_params(model_key):
-        """Lê os parâmetros do arquivo gerado pelo run_tuning.py, caso exista."""
-        param_file = os.path.join(config.RESULTS_DIR, f"tuning_results_{model_key}.json")
-        if os.path.exists(param_file):
-            with open(param_file, 'r', encoding='utf-8') as f:
-                return json.load(f).get('best_params', {})
-        return {}
-    
-    experiments = {}
-    trained_pipelines = {}
-    
-    def train_evaluate_dnn(df_train, df_test, preprocessor, model_name, dnn_params):
-        print(f"Executando experimento: {model_name}...")
-        
-        tf_x_train_full = preprocessor.fit_transform(df_train)
-        y_train_dnn_log_full = np.log(df_train['peak_ground_acceleration'].values)
-        
-        gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=config.RANDOM_STATE)
-        train_idx, val_idx = next(gss.split(df_train, groups=df_train['earthquake_id']))
-        
-        tf_x_train = tf_x_train_full[train_idx]
-        tf_x_val = tf_x_train_full[val_idx]
-        y_train_log = y_train_dnn_log_full[train_idx]
-        y_val_log = y_train_dnn_log_full[val_idx]
-        
-        dnn_kwargs = {
-            'n_hidden_layers': dnn_params.get('n_hidden_layers', dnn_params.get('n_hidden', 1)),
-            'n_neurons': dnn_params.get('n_neurons', 128),
-            'activation': dnn_params.get('activation', 'relu'),
-            'learning_rate': dnn_params.get('learning_rate', 0.001),
-            'dropout_rate': dnn_params.get('dropout_rate', 0.1),
-            'optimizer': dnn_params.get('optimizer', 'adam')
-        }
-        
-        model = build_dnn_model(**dnn_kwargs)
-        
-        es = EarlyStopping(monitor='val_rmse', mode='min', patience=15, restore_best_weights=True)
-        
-        model.fit(
-            tf_x_train, y_train_log, 
-            validation_data=(tf_x_val, y_val_log),
-            epochs=150, batch_size=32, verbose=0,
-            callbacks=[es]
+def _get_tuned_params(model_key: str, results_dir: Path) -> dict[str, Any]:
+    """Lê os parâmetros do arquivo gerado pelo run_tuning.py, caso exista."""
+    param_file = results_dir / f"tuning_results_{model_key}.json"
+    if param_file.is_file():
+        with param_file.open("r", encoding="utf-8") as f:
+            return json.load(f).get("best_params", {})
+    return {}
+
+
+def _evaluate_predictions(
+    df_test: pd.DataFrame,
+    predictions: np.ndarray,
+    *,
+    target_col: str = "peak_ground_acceleration",
+    confidence: float = 0.95,
+) -> list[float]:
+    """Calcula RMSE, R2 e intervalo de confiança no espaço original de PGA."""
+    y_true = df_test[target_col].to_numpy().flatten()
+    y_pred = np.asarray(predictions).flatten()
+    test_rmse = float(root_mean_squared_error(y_true, y_pred))
+    r2 = float(r2_score(y_true, y_pred))
+    squared_errors = (y_pred - y_true) ** 2
+    conf_interval = np.sqrt(
+        stats.t.interval(
+            confidence,
+            len(squared_errors) - 1,
+            loc=np.mean(squared_errors),
+            scale=stats.sem(squared_errors),
         )
-        
-        pipeline = Pipeline([
-            ('preprocessor', preprocessor),
-            ('model', model)
-        ])
-        
-        train_predictions = np.exp(pipeline.predict(df_train)).flatten()
-        train_rmse = root_mean_squared_error(df_train['peak_ground_acceleration'], train_predictions)
-        print(f"  -> Train RMSE: {train_rmse:.4f}")
-        
-        predictions = np.exp(pipeline.predict(df_test)).flatten()
-        test_rmse = root_mean_squared_error(df_test['peak_ground_acceleration'], predictions)
-        print(f"  -> Test RMSE: {test_rmse:.4f}")
-        
-        r2 = r2_score(df_test['peak_ground_acceleration'], predictions)
-        print(f"  -> Test R2: {r2:.4f}")
-        
-        confidence = 0.95
-        squared_errors = (predictions.flatten() - df_test['peak_ground_acceleration'].values) ** 2
-        conf_interval = np.sqrt(stats.t.interval(confidence, len(squared_errors) - 1,
-                                 loc=np.mean(squared_errors),
-                                 scale=stats.sem(squared_errors)))
-        
-        experiments[model_name] = [test_rmse, r2, conf_interval[0], conf_interval[1]]
+    )
+    return [test_rmse, r2, float(conf_interval[0]), float(conf_interval[1])]
+
+
+def _train_evaluate_dnn(
+    df_train: pd.DataFrame,
+    df_test: pd.DataFrame,
+    preprocessor: Any,
+    model_name: str,
+    dnn_params: dict[str, Any],
+    *,
+    random_state: int,
+    experiments: dict[str, list[float]],
+    trained_pipelines: dict[str, Pipeline],
+) -> None:
+    """Treina e avalia a DNN agrupando a validação interna por ``seismic_id``."""
+    print(f"Executando experimento: {model_name}...")
+
+    tf_x_train_full = preprocessor.fit_transform(df_train)
+    y_train_dnn_log_full = np.log(df_train["peak_ground_acceleration"].to_numpy())
+
+    gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=random_state)
+    train_idx, val_idx = next(gss.split(df_train, groups=df_train["seismic_id"]))
+
+    tf_x_train = tf_x_train_full[train_idx]
+    tf_x_val = tf_x_train_full[val_idx]
+    y_train_log = y_train_dnn_log_full[train_idx]
+    y_val_log = y_train_dnn_log_full[val_idx]
+
+    dnn_kwargs = {
+        "n_hidden_layers": dnn_params.get(
+            "n_hidden_layers", dnn_params.get("n_hidden", 1)
+        ),
+        "n_neurons": dnn_params.get("n_neurons", 128),
+        "activation": dnn_params.get("activation", "relu"),
+        "learning_rate": dnn_params.get("learning_rate", 0.001),
+        "dropout_rate": dnn_params.get("dropout_rate", 0.1),
+        "optimizer": dnn_params.get("optimizer", "adam"),
+    }
+
+    model = build_dnn_model(**dnn_kwargs)
+    es = EarlyStopping(
+        monitor="val_rmse", mode="min", patience=15, restore_best_weights=True
+    )
+
+    model.fit(
+        tf_x_train,
+        y_train_log,
+        validation_data=(tf_x_val, y_val_log),
+        epochs=150,
+        batch_size=32,
+        verbose=0,
+        callbacks=[es],
+    )
+
+    pipeline = Pipeline([("preprocessor", preprocessor), ("model", model)])
+
+    train_predictions = np.exp(pipeline.predict(df_train)).flatten()
+    train_rmse = root_mean_squared_error(
+        df_train["peak_ground_acceleration"], train_predictions
+    )
+    print(f"  -> Train RMSE: {train_rmse:.4f}")
+
+    predictions = np.exp(pipeline.predict(df_test)).flatten()
+    metrics = _evaluate_predictions(df_test, predictions)
+    print(f"  -> Test RMSE: {metrics[0]:.4f}")
+    print(f"  -> Test R2: {metrics[1]:.4f}")
+
+    experiments[model_name] = metrics
+    trained_pipelines[model_name] = pipeline
+
+
+def _print_preparation_summary(prepared: PreparedData) -> None:
+    """Exibe resumo diagnóstico da preparação compartilhada v0005."""
+    counts = prepared.diagnostics["counts"]
+    df_train_pre = prepared.train_pre_lof_df
+    df_train = prepared.train_df
+    df_test = prepared.test_df
+    assert df_train_pre is not None and df_train is not None and df_test is not None
+
+    print("1. Preparação compartilhada (contrato PSA v2 / v0005) concluída:")
+    print(f"   -> Publicação PSA: {prepared.diagnostics.get('publication_version')}")
+    print(f"   -> Magnitude da análise: {config.ANALYSIS_MAGNITUDE_COLUMN}")
+    print(f"   -> Registros no catálogo: {counts['catalog_records']}")
+    print(f"   -> Registros elegíveis: {counts['eligible_records']}")
+    print(
+        f"   -> Treino pré-LOF: {len(df_train_pre)} | "
+        f"Treino pós-LOF: {len(df_train)} | Teste: {len(df_test)}"
+    )
+    print(
+        f"   -> Eventos (seismic_id) - Treino: {df_train['seismic_id'].nunique()} | "
+        f"Teste: {df_test['seismic_id'].nunique()}"
+    )
+    overlap = set(df_train["seismic_id"]).intersection(set(df_test["seismic_id"]))
+    print(f"   -> Sobreposição de seismic_id entre Treino e Teste: {len(overlap)}")
+    if "magnitude_cat" in df_train.columns:
+        print(
+            f"   -> Categorias de Magnitude ({config.ANALYSIS_MAGNITUDE_COLUMN}):\n"
+            f"{df_train['magnitude_cat'].value_counts().to_string()}"
+        )
+    if "depth_cat" in df_train.columns:
+        print(
+            f"   -> Categorias de Profundidade:\n"
+            f"{df_train['depth_cat'].value_counts().to_string()}"
+        )
+
+
+def _train_variant_with_surrogate(
+    df_train_clean: pd.DataFrame,
+    df_test: pd.DataFrame,
+    preprocessor: Any,
+    model_name: str,
+    cluster_col: str | None,
+    train_fn: Callable[[pd.DataFrame, pd.DataFrame, Any, str, str | None], Pipeline],
+    experiments: dict[str, list[float]],
+    trained_pipelines: dict[str, Pipeline],
+) -> None:
+    """Executa um treinador substituto controlado e registra métricas e pipeline."""
+    pipeline = train_fn(df_train_clean, df_test, preprocessor, model_name, cluster_col)
+    predictions = pipeline.predict(df_test)
+    experiments[model_name] = _evaluate_predictions(df_test, predictions)
+    trained_pipelines[model_name] = pipeline
+
+
+def _train_regression_suite(
+    df_train_clean: pd.DataFrame,
+    df_test: pd.DataFrame,
+    preprocessor: Any,
+    *,
+    name_suffix: str,
+    rf_params: dict[str, Any],
+    xgb_params: dict[str, Any],
+    dnn_params: dict[str, Any],
+    random_state: int,
+    experiments: dict[str, list[float]],
+    trained_pipelines: dict[str, Pipeline],
+) -> None:
+    """Treina e avalia a suíte padrão de 6 regressores para uma variante de atributos."""
+    builders = [
+        (f"Linear Regression{name_suffix}", build_linear_regression(preprocessor)),
+        (f"Polynomial Regression{name_suffix}", build_polynomial_regression(preprocessor)),
+        (f"Polynomial ElasticNet{name_suffix}", build_elasticnet(preprocessor)),
+        (f"Random Forest{name_suffix}", build_random_forest(preprocessor, **rf_params)),
+        (f"XGBoost{name_suffix}", build_xgboost(preprocessor, **xgb_params)),
+    ]
+    for model_name, pipeline in builders:
+        model_experiment(
+            df_train_clean,
+            df_test,
+            pipeline,
+            experiments,
+            model_name,
+            target_col="peak_ground_acceleration",
+        )
         trained_pipelines[model_name] = pipeline
 
-    rf_params = get_tuned_params('rf')
-    xgb_params = get_tuned_params('xgb')
-    dnn_params = get_tuned_params('dnn')
-
-    # Modelos Base (Sem features de Cluster)
-    print("   -> Treinando modelos BASE (Sem features de Cluster)")
-    preprocessor_base = get_preprocessor(num_attributes=config.MODEL_NUM_FEATURES)
-    
-    # Linear Regression
-    lr_base = build_linear_regression(preprocessor_base)
-    model_experiment(df_train_clean, df_test, lr_base, experiments, 'Linear Regression', target_col='peak_ground_acceleration')
-    trained_pipelines['Linear Regression'] = lr_base
-
-    # Polynomial Regression
-    poly_base = build_polynomial_regression(preprocessor_base)
-    model_experiment(df_train_clean, df_test, poly_base, experiments, 'Polynomial Regression', target_col='peak_ground_acceleration')
-    trained_pipelines['Polynomial Regression'] = poly_base
-
-    # Polynomial ElasticNet
-    elastic_base = build_elasticnet(preprocessor_base)
-    model_experiment(df_train_clean, df_test, elastic_base, experiments, 'Polynomial ElasticNet', target_col='peak_ground_acceleration')
-    trained_pipelines['Polynomial ElasticNet'] = elastic_base
-
-    # Random Forest
-    rf_base = build_random_forest(preprocessor_base, **rf_params)
-    model_experiment(df_train_clean, df_test, rf_base, experiments, 'Random Forest', target_col='peak_ground_acceleration')
-    trained_pipelines['Random Forest'] = rf_base
-
-    # XGBoost
-    xgb_base = build_xgboost(preprocessor_base, **xgb_params)
-    model_experiment(df_train_clean, df_test, xgb_base, experiments, 'XGBoost', target_col='peak_ground_acceleration')
-    trained_pipelines['XGBoost'] = xgb_base
-    
-    # Deep Neural Network
-    train_evaluate_dnn(df_train_clean, df_test, preprocessor_base, 'Deep Neural Network', dnn_params)
-    
-    # Modelos com features de Cluster
-    print("\n   -> Treinando modelos COM features de Cluster")
-    for cluster_col in config.CLUSTER_COLUMNS:
-        if cluster_col not in df_train_clean.columns:
-            continue
-            
-        print(f"      - Cluster: {cluster_col}")
-        preprocessor_cluster = get_preprocessor(num_attributes=config.MODEL_NUM_FEATURES, cat_attributes=[cluster_col])
-        
-        if config.USE_CLUSTER_SPECIFIC_TUNING:
-            rf_params_cluster = get_tuned_params(f"rf_{cluster_col}")
-            xgb_params_cluster = get_tuned_params(f"xgb_{cluster_col}")
-            dnn_params_cluster = get_tuned_params(f"dnn_{cluster_col}")
-            
-            if not rf_params_cluster: rf_params_cluster = rf_params
-            if not xgb_params_cluster: xgb_params_cluster = xgb_params
-            if not dnn_params_cluster: dnn_params_cluster = dnn_params
-        else:
-            rf_params_cluster = rf_params
-            xgb_params_cluster = xgb_params
-            dnn_params_cluster = dnn_params
-
-        lr_cluster = build_linear_regression(preprocessor_cluster)
-        model_experiment(df_train_clean, df_test, lr_cluster, experiments, f'Linear Regression with PSA {cluster_col}', target_col='peak_ground_acceleration')
-        trained_pipelines[f'Linear Regression with PSA {cluster_col}'] = lr_cluster
-
-        poly_cluster = build_polynomial_regression(preprocessor_cluster)
-        model_experiment(df_train_clean, df_test, poly_cluster, experiments, f'Polynomial Regression with PSA {cluster_col}', target_col='peak_ground_acceleration')
-        trained_pipelines[f'Polynomial Regression with PSA {cluster_col}'] = poly_cluster
-
-        elastic_cluster = build_elasticnet(preprocessor_cluster)
-        model_experiment(df_train_clean, df_test, elastic_cluster, experiments, f'Polynomial ElasticNet with PSA {cluster_col}', target_col='peak_ground_acceleration')
-        trained_pipelines[f'Polynomial ElasticNet with PSA {cluster_col}'] = elastic_cluster
-
-        rf_cluster = build_random_forest(preprocessor_cluster, **rf_params_cluster)
-        model_experiment(df_train_clean, df_test, rf_cluster, experiments, f'Random Forest with PSA {cluster_col}', target_col='peak_ground_acceleration')
-        trained_pipelines[f'Random Forest with PSA {cluster_col}'] = rf_cluster
-        
-        xgb_cluster = build_xgboost(preprocessor_cluster, **xgb_params_cluster)
-        model_experiment(df_train_clean, df_test, xgb_cluster, experiments, f'XGBoost with PSA {cluster_col}', target_col='peak_ground_acceleration')
-        trained_pipelines[f'XGBoost with PSA {cluster_col}'] = xgb_cluster
-        
-        # Deep Neural Network
-        train_evaluate_dnn(df_train_clean, df_test, preprocessor_cluster, f'Deep Neural Network with PSA {cluster_col}', dnn_params_cluster)
-
-    print("\n8. Salvando Resultados e Pipelines...")
-    save_experiments_results(experiments, os.path.join(config.RESULTS_DIR, 'experiments_results.csv'))
-    save_pipelines(trained_pipelines, config.TRAINED_PIPELINES_DIR)
-    
-    print("\n--- Tabela Final de Resultados (Ordenada por Test RMSE) ---")
-    import pandas as pd
-    df_results = pd.DataFrame.from_dict(
-        experiments, 
-        orient='index', 
-        columns=['Test RMSE', 'R2', 'CI Lower', 'CI Upper']
+    _train_evaluate_dnn(
+        df_train_clean,
+        df_test,
+        preprocessor,
+        f"Deep Neural Network{name_suffix}",
+        dnn_params,
+        random_state=random_state,
+        experiments=experiments,
+        trained_pipelines=trained_pipelines,
     )
-    df_results.index.name = 'Model'
-    df_results.sort_values(by='Test RMSE', ascending=True, inplace=True)
+
+
+def run_training_pipeline(
+    *,
+    pga_path: str | Path | None = None,
+    psa_v2_dir: str | Path | None = None,
+    prep_config: dict[str, Any] | None = None,
+    results_dir: str | Path | None = None,
+    trained_pipelines_dir: str | Path | None = None,
+    context_dir: str | Path | None = None,
+    cluster_cols: list[str] | None = None,
+    random_state: int | None = None,
+    train_fn: Callable[[pd.DataFrame, pd.DataFrame, Any, str, str | None], Pipeline]
+    | None = None,
+    load_existing: bool | None = None,
+    generate_plots: bool | None = None,
+) -> dict[str, Any]:
+    """Executa o fluxo completo de treinamento sobre a preparação v0005.
+
+    Parâmetros
+    ----------
+    pga_path, psa_v2_dir, prep_config, random_state:
+        Sobrescritas opcionais encaminhadas para ``prepare_data(use_v2=True)``.
+    results_dir, trained_pipelines_dir, context_dir:
+        Diretórios de saída para métricas, pipelines vinculados e ``ExperimentContext``.
+    cluster_cols:
+        Colunas de cluster avaliadas além do modelo base (padrão: ``config.CLUSTER_COLUMNS``).
+    train_fn:
+        Treinador substituto opcional ``(df_train, df_test, preprocessor, model_name, cluster_col) -> Pipeline``
+        para testes de integração sem ajuste científico completo.
+    load_existing:
+        Quando ``True``, recarrega pipelines existentes validando vínculo via ``ExperimentContext``.
+    generate_plots:
+        Controla a geração de gráficos finais (padrão: ``True`` quando ``train_fn is None``).
+
+    Retorno
+    -------
+    dict[str, Any]
+        Dicionário com chaves ``prepared``, ``experiment_context``, ``experiments``,
+        ``trained_pipelines`` e ``results_df``.
+
+    Exceções
+    --------
+    ValueError, FileNotFoundError, RuntimeError
+        Levantadas quando a preparação falha, o split está incompleto ou pipelines
+        carregados são legados/incompatíveis com o ``ExperimentContext``.
+    """
+    resolved_random_state = (
+        config.RANDOM_STATE if random_state is None else random_state
+    )
+    resolved_results_dir = Path(results_dir or config.RESULTS_DIR)
+    resolved_pipelines_dir = Path(
+        trained_pipelines_dir or config.TRAINED_PIPELINES_DIR
+    )
+    resolved_context_dir = Path(
+        context_dir or (resolved_results_dir / "experiment_context")
+    )
+    resolved_cluster_cols = (
+        list(cluster_cols) if cluster_cols is not None else list(config.CLUSTER_COLUMNS)
+    )
+    resolved_load_existing = (
+        config.LOAD_TRAINED_MODELS if load_existing is None else load_existing
+    )
+    resolved_generate_plots = (
+        (train_fn is None) if generate_plots is None else generate_plots
+    )
+
+    set_global_seeds(resolved_random_state)
+
+    prepared = prepare_data(
+        cluster_col="all",
+        pga_path=pga_path,
+        psa_v2_dir=psa_v2_dir,
+        random_state=resolved_random_state,
+        use_v2=True,
+        prep_config=prep_config,
+    )
+    if (
+        prepared.train_df is None
+        or prepared.test_df is None
+        or prepared.train_pre_lof_df is None
+    ):
+        raise ValueError(
+            "prepare_data(use_v2=True, cluster_col='all') não retornou split completo."
+        )
+
+    _print_preparation_summary(prepared)
+
+    df_train_clean = prepared.train_df
+    df_test = prepared.test_df
+
+    experiment_context = build_experiment_context(prepared)
+    save_experiment_context(prepared, resolved_context_dir)
+
+    experiments: dict[str, list[float]] = {}
+    trained_pipelines: dict[str, Pipeline] = {}
+
+    if resolved_load_existing:
+        print("\n2. Carregando pipelines existentes vinculados ao ExperimentContext...")
+        trained_pipelines = load_pipelines(
+            str(resolved_pipelines_dir),
+            experiment_context=experiment_context,
+            require_binding=True,
+        )
+        for model_name, pipeline in trained_pipelines.items():
+            preds = pipeline.predict(df_test)
+            if model_name.startswith("Deep Neural Network"):
+                preds = np.exp(preds)
+            experiments[model_name] = _evaluate_predictions(df_test, preds)
+    else:
+        print("\n2. Preparando e treinando modelos com V2_MODEL_NUM_FEATURES (gcmt_mw)...")
+        rf_params = _get_tuned_params("rf", resolved_results_dir)
+        xgb_params = _get_tuned_params("xgb", resolved_results_dir)
+        dnn_params = _get_tuned_params("dnn", resolved_results_dir)
+
+        preprocessor_base = get_preprocessor(num_attributes=config.V2_MODEL_NUM_FEATURES)
+
+        if train_fn is not None:
+            _train_variant_with_surrogate(
+                df_train_clean,
+                df_test,
+                preprocessor_base,
+                "Base Surrogate",
+                None,
+                train_fn,
+                experiments,
+                trained_pipelines,
+            )
+        else:
+            _train_regression_suite(
+                df_train_clean,
+                df_test,
+                preprocessor_base,
+                name_suffix="",
+                rf_params=rf_params,
+                xgb_params=xgb_params,
+                dnn_params=dnn_params,
+                random_state=resolved_random_state,
+                experiments=experiments,
+                trained_pipelines=trained_pipelines,
+            )
+
+        print("\n   -> Treinando modelos COM features de Cluster")
+        for cluster_col in resolved_cluster_cols:
+            if cluster_col not in df_train_clean.columns:
+                continue
+
+            print(f"      - Cluster: {cluster_col}")
+            preprocessor_cluster = get_preprocessor(
+                num_attributes=config.V2_MODEL_NUM_FEATURES,
+                cat_attributes=[cluster_col],
+            )
+
+            if train_fn is not None:
+                _train_variant_with_surrogate(
+                    df_train_clean,
+                    df_test,
+                    preprocessor_cluster,
+                    f"Surrogate with PSA {cluster_col}",
+                    cluster_col,
+                    train_fn,
+                    experiments,
+                    trained_pipelines,
+                )
+                continue
+
+            if config.USE_CLUSTER_SPECIFIC_TUNING:
+                rf_params_cluster = (
+                    _get_tuned_params(f"rf_{cluster_col}", resolved_results_dir)
+                    or rf_params
+                )
+                xgb_params_cluster = (
+                    _get_tuned_params(f"xgb_{cluster_col}", resolved_results_dir)
+                    or xgb_params
+                )
+                dnn_params_cluster = (
+                    _get_tuned_params(f"dnn_{cluster_col}", resolved_results_dir)
+                    or dnn_params
+                )
+            else:
+                rf_params_cluster = rf_params
+                xgb_params_cluster = xgb_params
+                dnn_params_cluster = dnn_params
+
+            _train_regression_suite(
+                df_train_clean,
+                df_test,
+                preprocessor_cluster,
+                name_suffix=f" with PSA {cluster_col}",
+                rf_params=rf_params_cluster,
+                xgb_params=xgb_params_cluster,
+                dnn_params=dnn_params_cluster,
+                random_state=resolved_random_state,
+                experiments=experiments,
+                trained_pipelines=trained_pipelines,
+            )
+
+        print("\n3. Salvando Resultados e Pipelines vinculados...")
+        save_experiments_results(
+            experiments, str(resolved_results_dir / "experiments_results.csv")
+        )
+        save_pipelines(
+            trained_pipelines,
+            str(resolved_pipelines_dir),
+            experiment_context=experiment_context,
+        )
+
+    print("\n--- Tabela Final de Resultados (Ordenada por Test RMSE) ---")
+    df_results = pd.DataFrame.from_dict(
+        experiments,
+        orient="index",
+        columns=["Test RMSE", "R2", "CI Lower", "CI Upper"],
+    )
+    df_results.index.name = "Model"
+    df_results.sort_values(by="Test RMSE", ascending=True, inplace=True)
     print(df_results.to_string())
 
-    print("\n9. Visualizações Finais...")
-    from visualization import plot_regression_scatter, plot_error_analysis
-    
-    os.makedirs(config.RESULTS_DIR, exist_ok=True)
-    
-    # Gráficos de Scatter
-    scatter_models = ['Random Forest', f'Random Forest with PSA {config.CLUSTER_COLUMNS[0]}']
-    if all(m in trained_pipelines for m in scatter_models):
-        print(f"   -> Gerando Scatter Plot para: {scatter_models}")
-        plot_regression_scatter(trained_pipelines, df_test, scatter_models, "Scatter RF - Base vs Cluster", 
-                                output_path=os.path.join(config.RESULTS_DIR, "scatter_rf.png"))
-                            
-    # Análise de Erros (XGBoost)
-    xgb_base_name = 'XGBoost'
-    xgb_cluster_name = f'XGBoost with PSA {config.CLUSTER_COLUMNS[0]}'
-    if xgb_base_name in trained_pipelines and xgb_cluster_name in trained_pipelines:
-        print("   -> Gerando Gráficos de Análise de Erro (XGBoost)")
-        pred_base = trained_pipelines[xgb_base_name].predict(df_test)
-        pred_cluster = trained_pipelines[xgb_cluster_name].predict(df_test)
-        
-        plot_error_analysis(df_test, pred_base, pred_cluster, 'magnitude', 'Magnitude', 
-                            output_path=os.path.join(config.RESULTS_DIR, "error_analysis_xgb_mag.png"))
-        plot_error_analysis(df_test, pred_base, pred_cluster, 'calculated_epicentral_distance', 'Distância Epicentral (km)', 
-                            output_path=os.path.join(config.RESULTS_DIR, "error_analysis_xgb_dist.png"))
+    if resolved_generate_plots:
+        print("\n4. Visualizações Finais...")
+        from visualization import plot_error_analysis, plot_regression_scatter
+
+        resolved_results_dir.mkdir(parents=True, exist_ok=True)
+        scatter_models = [
+            "Random Forest",
+            f"Random Forest with PSA {config.CLUSTER_COLUMNS[0]}",
+        ]
+        if all(m in trained_pipelines for m in scatter_models):
+            print(f"   -> Gerando Scatter Plot para: {scatter_models}")
+            plot_regression_scatter(
+                trained_pipelines,
+                df_test,
+                scatter_models,
+                "Scatter RF - Base vs Cluster",
+                output_path=str(resolved_results_dir / "scatter_rf.png"),
+            )
+
+        xgb_base_name = "XGBoost"
+        xgb_cluster_name = f"XGBoost with PSA {config.CLUSTER_COLUMNS[0]}"
+        if xgb_base_name in trained_pipelines and xgb_cluster_name in trained_pipelines:
+            print("   -> Gerando Gráficos de Análise de Erro (XGBoost)")
+            pred_base = trained_pipelines[xgb_base_name].predict(df_test)
+            pred_cluster = trained_pipelines[xgb_cluster_name].predict(df_test)
+
+            plot_error_analysis(
+                df_test,
+                pred_base,
+                pred_cluster,
+                config.ANALYSIS_MAGNITUDE_COLUMN,
+                "Magnitude (Mw GCMT)",
+                output_path=str(resolved_results_dir / "error_analysis_xgb_mag.png"),
+            )
+            plot_error_analysis(
+                df_test,
+                pred_base,
+                pred_cluster,
+                "calculated_epicentral_distance",
+                "Distância Epicentral (km)",
+                output_path=str(resolved_results_dir / "error_analysis_xgb_dist.png"),
+            )
 
     print("\n--- Pipeline Completo Finalizado com Sucesso! ---")
+    return {
+        "prepared": prepared,
+        "experiment_context": experiment_context,
+        "experiments": experiments,
+        "trained_pipelines": trained_pipelines,
+        "results_df": df_results,
+    }
+
+
+def main() -> None:
+    """Ponto de entrada CLI do treinamento principal."""
+    run_training_pipeline()
+
 
 if __name__ == "__main__":
     main()
