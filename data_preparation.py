@@ -40,6 +40,27 @@ Caminho PSA v2 (v0005 por padrão, retorna ``PreparedData`` sem exigir clusters)
     cluster_maps = prepared.cluster_maps
     counts = prepared.diagnostics["counts"]
 
+Persistência, recarga e aplicação em novo Evento sem PSA:
+
+.. code-block:: python
+
+    from data_preparation import (
+        assign_clusters_from_context,
+        load_experiment_context,
+        save_experiment_context,
+        trace_contributing_records,
+    )
+    from evaluation import load_pipelines, save_pipelines
+
+    save_experiment_context(prepared, "artifacts/v0005_context")
+    ctx = load_experiment_context("artifacts/v0005_context")
+    df_new_labeled = assign_clusters_from_context(df_new_event, ctx, cluster_col="all")
+    contribs = trace_contributing_records(ctx, prepared.psa_bundle)
+
+    # Vínculo com modelos treinados:
+    save_pipelines(trained_pipelines, "artifacts/pipelines", experiment_context=ctx)
+    loaded = load_pipelines("artifacts/pipelines", experiment_context=ctx, require_binding=True)
+
 Adaptador legado transitório (consumidores ainda em migração):
 
 .. code-block:: python
@@ -95,6 +116,19 @@ Política de transição, limites e falhas
   relaxar cobertura nem reduzir Eventos de teste.
 - Indisponibilidade de ``scipy.optimize.milp``, falha operacional do solver ou
   ausência de comprovação do ótimo global levantam ``RuntimeError``.
+- **Persistência, rastreabilidade e vínculo de modelos**:
+  ``save_experiment_context`` grava ``experiment_context.json`` (``context_hash``,
+  publicação, ``gcmt_mw``, hashes dos 7 insumos, configuração, grade, política de
+  histórico, split pré/pós-LOF e metadados por representação com ``K`` e semente),
+  ``support_counts.csv`` e ``profile_<representacao>.csv``. ``load_experiment_context``
+  verifica integridade por ``context_hash``; ``trace_contributing_records`` valida
+  os hashes do ``PsaV2Bundle`` e rastreia ``record_id`` contribuintes apenas do
+  treino pré-LOF. ``assign_clusters_from_context`` atribui rótulos a estações
+  conhecidas sem exigir PSA e falha com ``ValueError`` para estação desconhecida.
+  ``save_pipelines`` / ``load_pipelines`` (``evaluation.py``) vinculam modelos via
+  ``.meta.json`` e rejeitam artefatos incompatíveis ou produtos históricos sem
+  vínculo (como os artefatos legados em ``paper_1_results_revised/``) com
+  orientação explícita.
 """
 
 from __future__ import annotations
@@ -117,7 +151,19 @@ from preprocessing import (
     remove_outliers,
     split_train_test_by_earthquake,
 )
-from psa_v2 import PreparedData, PsaV2Bundle, prepare_v2_population
+from psa_v2 import (
+    ExperimentContext,
+    PreparedData,
+    PsaV2Bundle,
+    assign_clusters_from_context,
+    build_experiment_context,
+    build_model_binding,
+    load_experiment_context,
+    prepare_v2_population,
+    save_experiment_context,
+    trace_contributing_records,
+    validate_model_binding,
+)
 
 LEGACY_CLUSTER_MAPPING: dict[str, str] = {
     "clusters_spectral_coefs": "spectral_coefs",

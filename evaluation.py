@@ -1,11 +1,17 @@
+import copy
+import json
+import os
+from pathlib import Path
+
+import joblib
 import numpy as np
 import pandas as pd
 from scipy import stats
-from sklearn.metrics import root_mean_squared_error, r2_score
-import joblib
-import os
-import copy
+from sklearn.metrics import r2_score, root_mean_squared_error
 from tensorflow.keras.models import load_model
+
+import config
+from psa_v2 import ExperimentContext, build_model_binding, validate_model_binding
 
 def model_experiment(train_set: pd.DataFrame, test_set: pd.DataFrame, pipeline, experiments_dict: dict, experiment_name: str, target_col: str = 'peak_ground_acceleration', confidence: float = 0.95):
     """
@@ -45,15 +51,34 @@ def model_experiment(train_set: pd.DataFrame, test_set: pd.DataFrame, pipeline, 
     return test_rmse, r2, pipeline, experiments_dict
 
 
-def save_pipelines(trained_pipelines: dict, trained_pipelines_path: str):
-    """
-    Salva os pipelines treinados no disco. 
-    Lida especificamente com a separação do modelo Keras (DNN) do joblib.
+def _infer_cluster_col_from_pipeline_name(pipeline_name: str) -> str | None:
+    for col in sorted(config.CLUSTER_COLUMNS, key=len, reverse=True):
+        if col in pipeline_name:
+            return col
+    return None
+
+
+def save_pipelines(
+    trained_pipelines: dict,
+    trained_pipelines_path: str,
+    *,
+    experiment_context: ExperimentContext | None = None,
+    pipeline_cluster_cols: dict[str, str | None] | None = None,
+):
+    """Salva os pipelines treinados no disco.
+
+    Lida especificamente com a separação do modelo Keras (DNN) do joblib e,
+    quando ``experiment_context`` é informado, grava ``<nome>.meta.json`` com
+    o vínculo do experimento, magnitude e mapa de clusters. O parâmetro
+    opcional ``pipeline_cluster_cols`` mapeia ``pipeline_name -> cluster_col``;
+    quando omitido, infere a coluna a partir de ``config.CLUSTER_COLUMNS`` no
+    nome do pipeline (ou ``None`` quando ausente).
     """
     if not os.path.exists(trained_pipelines_path):
         os.makedirs(trained_pipelines_path)
 
     trained_pipelines_copy = copy.deepcopy(trained_pipelines)
+    explicit_cols = pipeline_cluster_cols or {}
 
     for pipeline_name, pipeline in trained_pipelines_copy.items():
         print(f"Salvando pipeline: {pipeline_name}")
@@ -74,11 +99,32 @@ def save_pipelines(trained_pipelines: dict, trained_pipelines_path: str):
         else:
             joblib.dump(pipeline, filename)
 
+        if experiment_context is not None:
+            col = (
+                explicit_cols[pipeline_name]
+                if pipeline_name in explicit_cols
+                else _infer_cluster_col_from_pipeline_name(pipeline_name)
+            )
+            binding = build_model_binding(experiment_context, cluster_col=col)
+            meta_path = Path(trained_pipelines_path) / f"{pipeline_name}.meta.json"
+            meta_path.write_text(
+                json.dumps(binding, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
 
-def load_pipelines(trained_pipelines_path: str) -> dict:
-    """
-    Carrega pipelines previamente salvos.
-    Reconstroi pipelines de Deep Neural Network associando o arquivo .keras ao .joblib.
+
+def load_pipelines(
+    trained_pipelines_path: str,
+    *,
+    experiment_context: ExperimentContext | None = None,
+    require_binding: bool = False,
+) -> dict:
+    """Carrega pipelines previamente salvos.
+
+    Reconstroi pipelines de Deep Neural Network associando o arquivo ``.keras``
+    ao ``.joblib``. Quando ``require_binding=True`` ou ``experiment_context`` é
+    informado, exige o arquivo de vínculo ``.meta.json`` e valida compatibilidade,
+    rejeitando artefatos históricos sem vínculo com orientação clara.
     """
     trained_pipelines = {}
     
@@ -86,11 +132,45 @@ def load_pipelines(trained_pipelines_path: str) -> dict:
         print(f"Caminho não encontrado: {trained_pipelines_path}")
         return trained_pipelines
 
+    must_validate_binding = require_binding or experiment_context is not None
+
     for file_path in os.listdir(trained_pipelines_path):
         full_path = os.path.join(trained_pipelines_path, file_path)
         
         if os.path.isfile(full_path) and file_path.endswith('.joblib'):
             pipeline_name = file_path.split('.joblib')[0]
+            if must_validate_binding:
+                meta_path = Path(trained_pipelines_path) / f"{pipeline_name}.meta.json"
+                if not meta_path.is_file():
+                    raise ValueError(
+                        f"Artefato histórico sem vínculo de experimento: '{pipeline_name}' "
+                        f"em '{trained_pipelines_path}' não possui '{meta_path.name}'. "
+                        "Não combine modelos antigos com novos rótulos v0005; re-treine "
+                        "com prepare_data(use_v2=True) ou carregue sem vínculo apenas "
+                        "para inspeção histórica."
+                    )
+                binding = json.loads(meta_path.read_text(encoding="utf-8"))
+                required_fields = {
+                    "binding_schema_version",
+                    "context_hash",
+                    "publication_version",
+                    "analysis_magnitude_column",
+                    "input_hashes",
+                }
+                missing_fields = sorted(required_fields - set(binding.keys()))
+                if missing_fields:
+                    raise ValueError(
+                        f"Vínculo de modelo inválido ou legado em '{meta_path.name}' "
+                        f"(campos ausentes: {missing_fields}). Re-treine com prepare_data(use_v2=True)."
+                    )
+                if experiment_context is not None:
+                    expected_col = _infer_cluster_col_from_pipeline_name(pipeline_name)
+                    validate_model_binding(
+                        binding,
+                        experiment_context,
+                        expected_cluster_col=expected_col,
+                    )
+
             print(f"Carregando pipeline: {pipeline_name}")
             
             pipeline = joblib.load(full_path)

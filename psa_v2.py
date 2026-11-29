@@ -36,6 +36,8 @@ SUPPORTED_INVALID_REASON_CODES = frozenset({"temporal_resolution", "tail_sensiti
 V2_PERIOD_RANGE: tuple[float, float] = (0.1, 2.0)
 V2_HV_EPSILON = 1e-9
 V2_KMEANS_N_INIT = 10
+EXPERIMENT_CONTEXT_SCHEMA_VERSION = "psa_v2_experiment_context_v1"
+EXPERIMENT_CONTEXT_FILENAME = "experiment_context.json"
 
 CLUSTER_COL_TO_REP: dict[str, str] = {
     "clusters_spectral_coefs": "spectral_coefs",
@@ -851,6 +853,46 @@ def _select_analytical_periods(
     return selected_idx, all_periods[selected_idx]
 
 
+def _prepare_masked_series_arrays(
+    train_record_ids: set[str],
+    psa_bundle: PsaV2Bundle,
+    selected_idx: list[int],
+) -> tuple[dict[tuple[str, str], str], dict[str, np.ndarray]]:
+    """Prepara arrays de PSA na grade selecionada com a máscara esparsa aplicada."""
+    series_subset = psa_bundle.series_df[
+        psa_bundle.series_df["record_id"].astype(str).isin(train_record_ids)
+    ]
+    series_lookup: dict[tuple[str, str], str] = {
+        (str(row.record_id), str(row.component)): str(row.series_id)
+        for row in series_subset.itertuples(index=False)
+    }
+    train_series_ids = set(series_lookup.values())
+
+    inv_subset = psa_bundle.invalid_periods_df[
+        psa_bundle.invalid_periods_df["series_id"].astype(str).isin(train_series_ids)
+    ]
+    invalid_mask_by_series: dict[str, set[int]] = {}
+    for row in inv_subset.itertuples(index=False):
+        invalid_mask_by_series.setdefault(str(row.series_id), set()).add(
+            int(row.period_index)
+        )
+
+    spectra_values_by_series: dict[str, np.ndarray] = {}
+    spectra_sub = psa_bundle.spectra_df.iloc[selected_idx]
+    for s_id in sorted(train_series_ids):
+        raw_vals = pd.to_numeric(spectra_sub[s_id], errors="coerce").to_numpy(
+            dtype=float
+        )
+        masked_positions = invalid_mask_by_series.get(s_id, set())
+        if masked_positions:
+            is_masked = np.array(
+                [int(idx) in masked_positions for idx in selected_idx], dtype=bool
+            )
+            raw_vals = np.where(is_masked, np.nan, raw_vals)
+        spectra_values_by_series[s_id] = raw_vals
+    return series_lookup, spectra_values_by_series
+
+
 def build_training_spectral_profiles(
     train_pre_lof_df: pd.DataFrame,
     psa_bundle: PsaV2Bundle,
@@ -872,32 +914,9 @@ def build_training_spectral_profiles(
         psa_bundle.spectra_df, period_range
     )
     train_record_ids = set(train_pre_lof_df["record_id"].astype(str))
-
-    series_subset = psa_bundle.series_df[
-        psa_bundle.series_df["record_id"].astype(str).isin(train_record_ids)
-    ]
-    series_lookup: dict[tuple[str, str], str] = {
-        (str(row.record_id), str(row.component)): str(row.series_id)
-        for row in series_subset.itertuples(index=False)
-    }
-    train_series_ids = set(series_lookup.values())
-
-    inv_subset = psa_bundle.invalid_periods_df[
-        psa_bundle.invalid_periods_df["series_id"].astype(str).isin(train_series_ids)
-    ]
-    invalid_mask_by_series: dict[str, set[int]] = {}
-    for row in inv_subset.itertuples(index=False):
-        invalid_mask_by_series.setdefault(str(row.series_id), set()).add(int(row.period_index))
-
-    spectra_values_by_series: dict[str, np.ndarray] = {}
-    spectra_sub = psa_bundle.spectra_df.iloc[selected_idx]
-    for s_id in sorted(train_series_ids):
-        raw_vals = pd.to_numeric(spectra_sub[s_id], errors="coerce").to_numpy(dtype=float)
-        masked_positions = invalid_mask_by_series.get(s_id, set())
-        if masked_positions:
-            is_masked = np.array([int(idx) in masked_positions for idx in selected_idx], dtype=bool)
-            raw_vals = np.where(is_masked, np.nan, raw_vals)
-        spectra_values_by_series[s_id] = raw_vals
+    series_lookup, spectra_values_by_series = _prepare_masked_series_arrays(
+        train_record_ids, psa_bundle, selected_idx
+    )
 
     stations = sorted(train_pre_lof_df["station_key"].astype(str).unique())
     n_periods = len(selected_periods)
@@ -1206,6 +1225,32 @@ def prepare_v2_population(
             "pga_catalog": pga_hash,
             **psa_bundle.artifact_hashes,
         },
+        "config": {
+            "random_state": int(resolved_random_state),
+            "run_split": run_split,
+            "test_event_count": int(
+                cfg.get("test_event_count", config.V2_TEST_EVENT_COUNT)
+            ),
+            "target_test_ratio": float(
+                cfg.get("target_test_ratio", config.V2_TARGET_TEST_RATIO)
+            ),
+            "lof_n_neighbors": int(
+                cfg.get("lof_n_neighbors", config.V2_LOF_N_NEIGHBORS)
+            ),
+            "period_range": [
+                float(cfg.get("period_range", V2_PERIOD_RANGE)[0]),
+                float(cfg.get("period_range", V2_PERIOD_RANGE)[1]),
+            ],
+            "representations": list(requested_reps),
+            "k_values": {
+                rep: int(
+                    {**config.OPTIMAL_K_VALUES, **(cfg.get("k_values") or {})}[rep]
+                )
+                for rep in requested_reps
+            },
+            "n_init": V2_KMEANS_N_INIT,
+            "hv_epsilon": V2_HV_EPSILON,
+        },
         "counts": counts,
     }
     if split_info is not None:
@@ -1227,3 +1272,576 @@ def prepare_v2_population(
         support_counts=support_counts,
         cluster_maps=cluster_maps,
     )
+
+
+@dataclass(frozen=True)
+class ExperimentContext:
+    """Contexto persistível e reutilizável dos atributos espectrais do experimento."""
+
+    schema_version: str
+    context_hash: str
+    publication_version: str
+    analysis_magnitude_column: str
+    input_hashes: dict[str, str]
+    config: dict[str, Any]
+    period_grid: list[float]
+    history_policy: dict[str, Any]
+    split: dict[str, Any]
+    representations: dict[str, dict[str, Any]]
+    profiles: dict[str, pd.DataFrame]
+    support_counts: pd.DataFrame
+    cluster_maps: dict[str, dict[str, int]]
+
+
+def _compute_context_hash(
+    *,
+    schema_version: str,
+    publication_version: str,
+    analysis_magnitude_column: str,
+    input_hashes: dict[str, str],
+    config_payload: dict[str, Any],
+    period_grid: list[float],
+    history_policy: dict[str, Any],
+    split_payload: dict[str, Any],
+    representations_payload: dict[str, dict[str, Any]],
+    support_counts: pd.DataFrame,
+    profiles: dict[str, pd.DataFrame],
+) -> str:
+    payload = {
+        "schema_version": schema_version,
+        "publication_version": publication_version,
+        "analysis_magnitude_column": analysis_magnitude_column,
+        "input_hashes": dict(sorted(input_hashes.items())),
+        "config": config_payload,
+        "period_grid": [float(p) for p in period_grid],
+        "history_policy": history_policy,
+        "split": split_payload,
+        "representations": {
+            rep: {
+                k: v
+                for k, v in meta.items()
+                if k not in {"profile_file", "support_file"}
+            }
+            for rep, meta in sorted(representations_payload.items())
+        },
+        "support_counts": {
+            "columns": [str(c) for c in support_counts.columns],
+            "values": [
+                [int(v) for v in row] for row in support_counts.to_numpy()
+            ],
+        },
+        "profiles": {
+            rep: {
+                "columns": [str(c) for c in profiles[rep].columns],
+                "values": [
+                    [float(v) for v in row] for row in profiles[rep].to_numpy()
+                ],
+            }
+            for rep in sorted(profiles.keys())
+        },
+    }
+    raw = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
+    """Constrói ``ExperimentContext`` a partir de um ``PreparedData`` com split e clusters."""
+    if (
+        prepared.train_pre_lof_df is None
+        or prepared.train_df is None
+        or prepared.test_df is None
+        or prepared.split_info is None
+    ):
+        raise ValueError(
+            "Não é possível construir ExperimentContext sem split executado (run_split=True)."
+        )
+    if (
+        prepared.profiles is None
+        or prepared.support_counts is None
+        or prepared.cluster_maps is None
+        or "clustering" not in prepared.diagnostics
+    ):
+        raise ValueError(
+            "Não é possível construir ExperimentContext sem perfis e clusters calculados."
+        )
+
+    pre_ids = sorted(prepared.train_pre_lof_df["record_id"].astype(str).tolist())
+    post_ids = sorted(prepared.train_df["record_id"].astype(str).tolist())
+    post_set = set(post_ids)
+    removed_ids = sorted(rid for rid in pre_ids if rid not in post_set)
+    test_ids = sorted(prepared.test_df["record_id"].astype(str).tolist())
+
+    split_payload: dict[str, Any] = {
+        "train_pre_lof_record_ids": pre_ids,
+        "train_post_lof_record_ids": post_ids,
+        "lof_removed_record_ids": removed_ids,
+        "test_record_ids": test_ids,
+        "train_event_ids": list(prepared.split_info["train_event_ids"]),
+        "test_event_ids": list(prepared.split_info["test_event_ids"]),
+        "train_stations": list(prepared.split_info["train_stations"]),
+        "test_stations": list(prepared.split_info["test_stations"]),
+        "counts": dict(prepared.diagnostics["counts"]),
+        "split_info": dict(prepared.split_info),
+    }
+
+    clustering_diag = prepared.diagnostics["clustering"]
+    period_grid = [float(p) for p in prepared.support_counts.index.tolist()]
+    history_policy = {
+        "history_scope": clustering_diag["history_scope"],
+        "lof_applied_to": "train_regression_only",
+        "support_rule": "simultaneous_valid_V_H1_H2_trio_equal_weight",
+        "hv_epsilon": float(clustering_diag["hv_epsilon"]),
+    }
+
+    representations_payload: dict[str, dict[str, Any]] = {}
+    for rep in clustering_diag["representations"]:
+        representations_payload[rep] = {
+            "cluster_column": REP_TO_CLUSTER_COL[rep],
+            "k": int(clustering_diag["k_values"][rep]),
+            "random_state": int(clustering_diag["random_state"]),
+            "n_init": int(clustering_diag["n_init"]),
+            "train_pre_lof_record_ids": pre_ids,
+            "train_post_lof_record_ids": post_ids,
+            "cluster_map": {
+                str(station): int(label)
+                for station, label in sorted(prepared.cluster_maps[rep].items())
+            },
+        }
+
+    config_payload = dict(prepared.diagnostics.get("config", {}))
+    input_hashes = {
+        str(k): str(v) for k, v in prepared.diagnostics["input_hashes"].items()
+    }
+    publication_version = str(prepared.diagnostics["publication_version"])
+    analysis_mag = str(prepared.diagnostics["analysis_magnitude_column"])
+    profiles_copy = {rep: df.copy() for rep, df in prepared.profiles.items()}
+    support_copy = prepared.support_counts.copy()
+    cluster_maps_copy = {
+        rep: dict(representations_payload[rep]["cluster_map"])
+        for rep in representations_payload
+    }
+
+    context_hash = _compute_context_hash(
+        schema_version=EXPERIMENT_CONTEXT_SCHEMA_VERSION,
+        publication_version=publication_version,
+        analysis_magnitude_column=analysis_mag,
+        input_hashes=input_hashes,
+        config_payload=config_payload,
+        period_grid=period_grid,
+        history_policy=history_policy,
+        split_payload=split_payload,
+        representations_payload=representations_payload,
+        support_counts=support_copy,
+        profiles=profiles_copy,
+    )
+
+    return ExperimentContext(
+        schema_version=EXPERIMENT_CONTEXT_SCHEMA_VERSION,
+        context_hash=context_hash,
+        publication_version=publication_version,
+        analysis_magnitude_column=analysis_mag,
+        input_hashes=input_hashes,
+        config=config_payload,
+        period_grid=period_grid,
+        history_policy=history_policy,
+        split=split_payload,
+        representations=representations_payload,
+        profiles=profiles_copy,
+        support_counts=support_copy,
+        cluster_maps=cluster_maps_copy,
+    )
+
+
+def save_experiment_context(
+    source: PreparedData | ExperimentContext,
+    output_dir: str | Path,
+) -> ExperimentContext:
+    """Persiste o contexto de atributos do experimento em ``output_dir``.
+
+    Grava ``experiment_context.json``, ``support_counts.csv`` e um arquivo
+    ``profile_<representacao>.csv`` por representação, retornando o
+    ``ExperimentContext`` persistido.
+    """
+    ctx = (
+        source
+        if isinstance(source, ExperimentContext)
+        else build_experiment_context(source)
+    )
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    support_filename = "support_counts.csv"
+    ctx.support_counts.to_csv(out_dir / support_filename, index_label="period_s")
+
+    reps_json: dict[str, dict[str, Any]] = {}
+    for rep, meta in ctx.representations.items():
+        profile_filename = f"profile_{rep}.csv"
+        ctx.profiles[rep].to_csv(out_dir / profile_filename, index_label="period_s")
+        reps_json[rep] = {
+            **meta,
+            "profile_file": profile_filename,
+            "support_file": support_filename,
+        }
+
+    manifest_payload = {
+        "schema_version": ctx.schema_version,
+        "context_hash": ctx.context_hash,
+        "publication_version": ctx.publication_version,
+        "analysis_magnitude_column": ctx.analysis_magnitude_column,
+        "input_hashes": ctx.input_hashes,
+        "config": ctx.config,
+        "period_grid": ctx.period_grid,
+        "history_policy": ctx.history_policy,
+        "split": ctx.split,
+        "representations": reps_json,
+    }
+    (out_dir / EXPERIMENT_CONTEXT_FILENAME).write_text(
+        json.dumps(manifest_payload, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return ctx
+
+
+def _read_period_matrix_csv(path: Path, *, is_int: bool) -> pd.DataFrame:
+    if not path.is_file():
+        raise FileNotFoundError(f"Artefato de contexto ausente: {path}")
+    df = pd.read_csv(path, index_col="period_s", float_precision="round_trip")
+    df.index = df.index.astype(float)
+    df.index.name = "period_s"
+    df.columns = [str(c) for c in df.columns]
+    if is_int:
+        df = df.astype("int64")
+    else:
+        df = df.astype("float64")
+    return df
+
+
+def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
+    """Recarrega e valida a integridade de um ``ExperimentContext`` salvo em disco."""
+    base_dir = Path(context_dir)
+    manifest_path = base_dir / EXPERIMENT_CONTEXT_FILENAME
+    if not manifest_path.is_file():
+        raise FileNotFoundError(
+            f"Contexto de experimento não encontrado em '{base_dir}' "
+            f"(esperado '{EXPERIMENT_CONTEXT_FILENAME}')."
+        )
+
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if payload.get("schema_version") != EXPERIMENT_CONTEXT_SCHEMA_VERSION:
+        raise ValueError(
+            f"Versão de esquema incompatível no contexto: {payload.get('schema_version')!r}."
+        )
+
+    required_keys = {
+        "schema_version",
+        "context_hash",
+        "publication_version",
+        "analysis_magnitude_column",
+        "input_hashes",
+        "config",
+        "period_grid",
+        "history_policy",
+        "split",
+        "representations",
+    }
+    missing_keys = sorted(required_keys - set(payload.keys()))
+    if missing_keys:
+        raise ValueError(
+            f"Contexto de experimento incompleto; campos ausentes: {missing_keys}."
+        )
+
+    support_counts = _read_period_matrix_csv(
+        base_dir / "support_counts.csv", is_int=True
+    )
+    profiles: dict[str, pd.DataFrame] = {}
+    representations: dict[str, dict[str, Any]] = {}
+    cluster_maps: dict[str, dict[str, int]] = {}
+
+    for rep, meta in payload["representations"].items():
+        profile_file = meta.get("profile_file", f"profile_{rep}.csv")
+        profiles[rep] = _read_period_matrix_csv(
+            base_dir / profile_file, is_int=False
+        )
+        clean_meta = {
+            k: v
+            for k, v in meta.items()
+            if k not in {"profile_file", "support_file"}
+        }
+        clean_meta["cluster_map"] = {
+            str(st): int(lbl) for st, lbl in meta["cluster_map"].items()
+        }
+        representations[rep] = clean_meta
+        cluster_maps[rep] = dict(clean_meta["cluster_map"])
+
+    expected_hash = _compute_context_hash(
+        schema_version=str(payload["schema_version"]),
+        publication_version=str(payload["publication_version"]),
+        analysis_magnitude_column=str(payload["analysis_magnitude_column"]),
+        input_hashes={str(k): str(v) for k, v in payload["input_hashes"].items()},
+        config_payload=dict(payload["config"]),
+        period_grid=[float(p) for p in payload["period_grid"]],
+        history_policy=dict(payload["history_policy"]),
+        split_payload=dict(payload["split"]),
+        representations_payload=representations,
+        support_counts=support_counts,
+        profiles=profiles,
+    )
+    if expected_hash != payload["context_hash"]:
+        raise ValueError(
+            "Integridade do contexto de experimento violada: context_hash divergente."
+        )
+
+    return ExperimentContext(
+        schema_version=str(payload["schema_version"]),
+        context_hash=str(payload["context_hash"]),
+        publication_version=str(payload["publication_version"]),
+        analysis_magnitude_column=str(payload["analysis_magnitude_column"]),
+        input_hashes={str(k): str(v) for k, v in payload["input_hashes"].items()},
+        config=dict(payload["config"]),
+        period_grid=[float(p) for p in payload["period_grid"]],
+        history_policy=dict(payload["history_policy"]),
+        split=dict(payload["split"]),
+        representations=representations,
+        profiles=profiles,
+        support_counts=support_counts,
+        cluster_maps=cluster_maps,
+    )
+
+
+def trace_contributing_records(
+    context: ExperimentContext,
+    psa_bundle: PsaV2Bundle,
+) -> dict[str, dict[float, list[str]]]:
+    """Rastreia os ``record_id`` contribuintes por estação e período a partir do contexto.
+
+    Valida que os hashes do ``psa_bundle`` coincidem com ``context.input_hashes``,
+    restringe a busca a ``train_pre_lof_record_ids`` (sem incluir teste) e aplica
+    a máscara esparsa publicada para retornar ``{station_key: {period_s: [record_id, ...]}}``.
+    """
+    if psa_bundle.version != context.publication_version:
+        raise ValueError(
+            f"Publicação PSA incompatível: contexto espera '{context.publication_version}', "
+            f"recebido '{psa_bundle.version}'."
+        )
+
+    for key, expected_hash in psa_bundle.artifact_hashes.items():
+        ctx_hash = context.input_hashes.get(key)
+        if ctx_hash != expected_hash:
+            raise ValueError(
+                f"Divergência de hash para o artefato '{key}' ao rastrear contribuições: "
+                f"esperado {ctx_hash!r}, obtido {expected_hash!r}."
+            )
+
+    period_to_idx = {
+        float(val): idx
+        for idx, val in enumerate(psa_bundle.spectra_df["period_s"].astype(float).tolist())
+    }
+    missing_periods = [p for p in context.period_grid if float(p) not in period_to_idx]
+    if missing_periods:
+        raise ValueError(
+            f"Períodos do contexto ausentes na grade PSA: {missing_periods[:5]}."
+        )
+    selected_idx = [period_to_idx[float(p)] for p in context.period_grid]
+
+    train_pre_ids = set(context.split["train_pre_lof_record_ids"])
+    series_lookup, spectra_values_by_series = _prepare_masked_series_arrays(
+        train_pre_ids, psa_bundle, selected_idx
+    )
+
+    rec_df = psa_bundle.records_df[
+        psa_bundle.records_df["record_id"].astype(str).isin(train_pre_ids)
+    ]
+    station_to_records: dict[str, list[str]] = {}
+    for station, group in rec_df.groupby(rec_df["station_key"].astype(str)):
+        station_to_records[str(station)] = sorted(group["record_id"].astype(str).unique())
+
+    contributions: dict[str, dict[float, list[str]]] = {}
+    for station in sorted(context.support_counts.columns):
+        station_records = station_to_records.get(str(station), [])
+        if not station_records:
+            raise ValueError(
+                f"Divergência de suporte ao rastrear '{station}': "
+                "nenhum registro de treino pré-LOF encontrado em psa_records."
+            )
+        comp_mats = [
+            np.vstack(
+                [spectra_values_by_series[series_lookup[(rid, comp)]] for rid in station_records]
+            )
+            for comp in EXPECTED_COMPONENT_ROLES
+        ]
+        valid_mask = np.logical_and.reduce([np.isfinite(m) for m in comp_mats])
+
+        by_period: dict[float, list[str]] = {}
+        for p_pos, period_s in enumerate(context.period_grid):
+            contrib_ids = [
+                station_records[r_pos]
+                for r_pos in range(len(station_records))
+                if valid_mask[r_pos, p_pos]
+            ]
+            expected_count = int(context.support_counts.loc[float(period_s), str(station)])
+            if len(contrib_ids) != expected_count:
+                raise ValueError(
+                    f"Divergência de suporte ao rastrear '{station}' em {period_s}s: "
+                    f"esperado {expected_count}, encontrado {len(contrib_ids)}."
+                )
+            by_period[float(period_s)] = contrib_ids
+        contributions[str(station)] = by_period
+
+    return contributions
+
+
+def assign_clusters_from_context(
+    df: pd.DataFrame,
+    context: ExperimentContext,
+    *,
+    cluster_col: str = "all",
+) -> pd.DataFrame:
+    """Atribui rótulos de cluster a partir de ``ExperimentContext`` sem exigir PSA.
+
+    Estações conhecidas recebem o mesmo ``cluster_id`` persistido; qualquer
+    ``station_key`` ausente do mapa levanta ``ValueError`` sem adaptar o mapa
+    com dados do novo Evento.
+    """
+    if "station_key" not in df.columns:
+        raise ValueError("DataFrame de entrada exige a coluna 'station_key'.")
+    requested_reps = _resolve_requested_representations(cluster_col, {})
+    if not requested_reps:
+        raise ValueError(
+            f"Coluna de cluster inválida para atribuição: {cluster_col!r}."
+        )
+
+    out = df.copy()
+    for rep in requested_reps:
+        if rep not in context.cluster_maps:
+            raise ValueError(
+                f"Representação '{rep}' não foi persistida neste ExperimentContext "
+                f"(disponíveis: {sorted(context.cluster_maps.keys())})."
+            )
+        out = apply_cluster_map(out, context.cluster_maps[rep], REP_TO_CLUSTER_COL[rep])
+    return out
+
+
+MODEL_BINDING_SCHEMA_VERSION = "psa_v2_model_binding_v1"
+
+
+def build_model_binding(
+    context: ExperimentContext,
+    *,
+    cluster_col: str | None = None,
+) -> dict[str, Any]:
+    """Cria metadados de vínculo entre um modelo e o ``ExperimentContext``.
+
+    Normaliza ``cluster_col=None`` ou ``'none'`` para modelo sem clusters;
+    levanta ``ValueError`` se ``cluster_col`` for desconhecida ou se sua
+    representação não estiver presente em ``context.representations``.
+    """
+    resolved_col = None if cluster_col in (None, "none") else str(cluster_col)
+    rep: str | None = None
+    rep_meta: dict[str, Any] | None = None
+    if resolved_col is not None:
+        if resolved_col not in CLUSTER_COL_TO_REP:
+            raise ValueError(
+                f"Coluna de cluster desconhecida para vínculo: {resolved_col!r}."
+            )
+        rep = CLUSTER_COL_TO_REP[resolved_col]
+        if rep not in context.representations:
+            raise ValueError(
+                f"Representação '{rep}' ausente no ExperimentContext para vínculo."
+            )
+        meta = context.representations[rep]
+        rep_meta = {
+            "representation": rep,
+            "cluster_column": resolved_col,
+            "k": int(meta["k"]),
+            "random_state": int(meta["random_state"]),
+        }
+
+    return {
+        "binding_schema_version": MODEL_BINDING_SCHEMA_VERSION,
+        "context_schema_version": context.schema_version,
+        "context_hash": context.context_hash,
+        "publication_version": context.publication_version,
+        "analysis_magnitude_column": context.analysis_magnitude_column,
+        "input_hashes": dict(context.input_hashes),
+        "cluster_column": resolved_col,
+        "representation_binding": rep_meta,
+    }
+
+
+def validate_model_binding(
+    binding: dict[str, Any],
+    context: ExperimentContext,
+    *,
+    expected_cluster_col: str | None = None,
+) -> None:
+    """Valida se o vínculo de um modelo é compatível com ``context``.
+
+    Levanta ``ValueError`` identificando o motivo da incompatibilidade (esquema,
+    publicação, magnitude de análise, hashes de entrada, ``context_hash``,
+    representação ou ``K``/semente).
+    """
+    required_fields = {
+        "binding_schema_version",
+        "context_hash",
+        "publication_version",
+        "analysis_magnitude_column",
+        "input_hashes",
+    }
+    missing = sorted(required_fields - set(binding.keys()))
+    if missing:
+        raise ValueError(
+            "Vínculo de modelo inválido ou legado (campos ausentes: "
+            f"{missing}). Re-treine o modelo com a preparação v0005."
+        )
+
+    if binding.get("binding_schema_version") != MODEL_BINDING_SCHEMA_VERSION:
+        raise ValueError(
+            f"Versão de vínculo incompatível: {binding.get('binding_schema_version')!r}."
+        )
+    if binding.get("publication_version") != context.publication_version:
+        raise ValueError(
+            f"Publicação incompatível entre modelo ({binding.get('publication_version')!r}) "
+            f"e contexto ({context.publication_version!r})."
+        )
+    if binding.get("analysis_magnitude_column") != context.analysis_magnitude_column:
+        raise ValueError(
+            "Magnitude de análise incompatível entre modelo "
+            f"({binding.get('analysis_magnitude_column')!r}) e contexto "
+            f"({context.analysis_magnitude_column!r})."
+        )
+    if binding.get("input_hashes") != context.input_hashes:
+        raise ValueError(
+            "Hashes dos insumos incompatíveis entre modelo e contexto atual."
+        )
+    if binding.get("context_hash") != context.context_hash:
+        raise ValueError(
+            "Identificador do experimento (context_hash) incompatível entre modelo e contexto."
+        )
+
+    bound_col = binding.get("cluster_column")
+    if expected_cluster_col is not None and bound_col != expected_cluster_col:
+        raise ValueError(
+            f"Coluna de cluster incompatível: modelo usa {bound_col!r}, "
+            f"esperado {expected_cluster_col!r}."
+        )
+    if bound_col is not None:
+        rep_binding = binding.get("representation_binding") or {}
+        rep = rep_binding.get("representation")
+        if rep not in context.representations:
+            raise ValueError(
+                f"Representação '{rep}' vinculada ao modelo não existe no contexto."
+            )
+        ctx_rep = context.representations[rep]
+        if int(rep_binding.get("k", -1)) != int(ctx_rep["k"]) or int(
+            rep_binding.get("random_state", -1)
+        ) != int(ctx_rep["random_state"]):
+            raise ValueError(
+                f"Configuração de cluster incompatível para '{rep}': modelo "
+                f"(K={rep_binding.get('k')}, seed={rep_binding.get('random_state')}) vs "
+                f"contexto (K={ctx_rep['k']}, seed={ctx_rep['random_state']})."
+            )
