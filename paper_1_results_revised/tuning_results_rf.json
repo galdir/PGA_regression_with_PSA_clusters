@@ -1,0 +1,10 @@
+{
+    "best_score_neg_rmse": -42.990225153875905,
+    "best_params": {
+        "n_estimators": 1992,
+        "max_depth": 38,
+        "min_samples_split": 14,
+        "min_samples_leaf": 13,
+        "max_features": 0.9925444052286827
+    }
+}

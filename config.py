@@ -58,8 +58,8 @@ CLUSTER_COLUMNS = [
 
 # Valores otimizados de K (Método do Cotovelo) para cada tipo de espectro
 OPTIMAL_K_VALUES = {
-    'spectral_coefs': 5,
+    'spectral_coefs': 4,
     'spectral_means': 4,
     'spectral_horiz_means': 4,
-    'spectral_vert_means': 3
+    'spectral_vert_means': 4
 }

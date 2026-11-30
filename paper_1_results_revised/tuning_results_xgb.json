@@ -1,0 +1,14 @@
+{
+    "best_score_neg_rmse": -43.83962982858971,
+    "best_params": {
+        "learning_rate": 0.027351017371452124,
+        "max_depth": 3,
+        "subsample": 0.9832778276344168,
+        "colsample_bytree": 0.8172517940001423,
+        "min_child_weight": 25,
+        "gamma": 0.00018209171964213663,
+        "reg_alpha": 0.25919094650450614,
+        "reg_lambda": 3.640519477696104,
+        "n_estimators": 188
+    }
+}
