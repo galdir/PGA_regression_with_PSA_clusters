@@ -1,0 +1,23 @@
+{
+  "binding_schema_version": "psa_v2_model_binding_v1",
+  "context_schema_version": "psa_v2_experiment_context_v1",
+  "context_hash": "d794471e1cc7b90af19f6eb6682deb08f2dc53a061634b7eab51db1ab2c83f7e",
+  "publication_version": "v0005",
+  "analysis_magnitude_column": "gcmt_mw",
+  "input_hashes": {
+    "pga_catalog": "84f7c69822ad0e45dff2f72d28b6ff752273ad9276772685143878c619463d55",
+    "execution_report": "be7b522099cde436177b9b3b58f4ad7fb953d3c02aec8441a73acad0bfb79460",
+    "invalid_periods": "fcfa146c86fdd2256488a165e1c8a3c29d5cae5c84d1f568e65a280d69c78c89",
+    "manifest": "aab33dcdbc06ca595724a843562bb5c56d879ba1a5e06943fcea2748fbe68c76",
+    "matrix": "1adc8eb5d7708071982be177f582788e840418456c2960bfd9ae7b6d18e1d1a2",
+    "records": "5503ab3bd926e9c2435f31ef00ca3805f50078d06fc224c5edbb8e331e11698b",
+    "series": "49c5ab7c5dfa355a762c7fb3e7edebac3fd627211bb0f2bada3c688cd16224d0"
+  },
+  "cluster_column": "clusters_spectral_vert_means",
+  "representation_binding": {
+    "representation": "spectral_vert_means",
+    "cluster_column": "clusters_spectral_vert_means",
+    "k": 4,
+    "random_state": 42
+  }
+}
