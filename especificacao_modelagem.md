@@ -6,8 +6,8 @@
   * **Transformação do Alvo**: Todos os algoritmos usam `TransformedTargetRegressor` aplicando uma transformação Logarítmica (`np.log`) na entrada do treino e Exponencial (`np.exp`) na saída das predições.
 
 ### 1.1. Features Utilizadas (Input)
-**Numéricas (Base):**
-* `magnitude`
+**Numéricas (Base — `config.V2_MODEL_NUM_FEATURES`):**
+* `gcmt_mw` (`config.ANALYSIS_MAGNITUDE_COLUMN`, preservando `magnitude` e `magnitude_type` originais como metadados)
 * `calculated_epicentral_distance`
 * `depth`
 * `log_incidence_angle`
@@ -38,9 +38,10 @@
 O ajuste de hiperparâmetros foi implementado de forma a proteger contra vazamento de dados, respeitando o agrupamento temporal/espacial dos terremotos.
 
 ### 4.1. Estratégia de Validação
-* **XGBoost e Random Forest**: Optuna aliado a `GroupKFold(n_splits=5)`. O `groups` é definido pela coluna `earthquake_id`.
-* **Deep Neural Network**: *Keras Tuner* (`Hyperband`) utilizando validação fixa (*Holdout*) a partir de um split limpo através de `GroupShuffleSplit`.
+* **XGBoost e Random Forest**: Optuna aliado a `GroupKFold(n_splits=5)`. O `groups` é definido pela coluna `seismic_id`.
+* **Deep Neural Network**: *Keras Tuner* (`Hyperband`) utilizando validação fixa (*Holdout*) a partir de um split limpo através de `GroupShuffleSplit` sobre `seismic_id`.
 * **Métrica Objetivo**: Maximização do RMSE negativo (Scikit-Learn/Optuna) ou minimização do `val_root_mean_squared_error` (Keras Tuner).
+* **Nota metodológica**: A migração do contrato de dados (`v0005`) corrige o split externo (estações conhecidas) e o cálculo dos clusters (exclusivamente pré-LOF de treino); o reajuste interno por fold e o pré-processamento interno da DNN permanecem escopo separado.
 
 ### 4.2. Detalhes de Busca e *Early Stopping*
 * **XGBoost**:

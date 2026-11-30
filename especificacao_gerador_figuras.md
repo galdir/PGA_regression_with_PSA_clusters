@@ -8,7 +8,7 @@ O objetivo é extrair essa responsabilidade do script de orquestração (`main.p
 Para gerar todas as figuras, o script precisará carregar:
 1. Dados preparados via `data_preparation.prepare_data(use_v2=True, cluster_col="all")` (`earthquakes_pga.csv` e os 6 artefatos de `publicacoes_psa/v0005`), usando `gcmt_mw` como magnitude da análise, coordenadas epicentrais (`latitude`, `longitude`) distintas das coordenadas da estação, papéis `V`/`H1`/`H2` (incluindo horizontais oblíquas) e faixa analítica nominal `[0.1, 2.0]` s com suporte de trios válidos.
 2. *Shapefiles* do México para plotagem de mapas (`geopandas`).
-3. As saídas de pré-processamento (amostra elegível, treino pré/pós-LOF, teste, perfis de treino, suportes e mapas de estação–cluster sem uso de PSA de teste).
+3. As saídas de pré-processamento (amostra elegível, split por `seismic_id` em estações conhecidas, treino pré/pós-LOF, teste, perfis de treino, suportes e mapas de estação–cluster sem uso de PSA de teste).
 4. O contexto de experimento (`ExperimentContext`) e os modelos/pipelines treinados vinculados (`.meta.json`) salvos em disco (rejeitando artefatos legados incompatíveis).
 
 > **Nota sobre saídas históricas:** As figuras previamente gravadas em `./paper_1_results_revised/figures/` pertencem ao contrato legado anterior e não devem ser apresentadas como resultados da publicação `v0005`.

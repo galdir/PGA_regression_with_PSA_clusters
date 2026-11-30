@@ -1,6 +1,5 @@
 # Caminhos dos dados locais
 RAW_EARTHQUAKES_PGA_PATH = 'earthquakes_pga.csv'
-RAW_EARTHQUAKES_PSA_PATH = 'earthquakes_psa_earthquakeid.csv'
 PSA_PUBLICATIONS_DIR = 'publicacoes_psa'
 PSA_PUBLICATION_VERSION = 'v0005'
 DEFAULT_PSA_V2_DIR = 'publicacoes_psa/v0005'
