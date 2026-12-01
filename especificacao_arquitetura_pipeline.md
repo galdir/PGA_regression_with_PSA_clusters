@@ -19,9 +19,8 @@ Todos os consumidores mantidos (`main.py`, `run_tuning.py`, `generate_figures.py
 * Categorização (Binning) de variáveis contínuas (`gcmt_mw` com limites `6.08`, `6.5` e `7.2`, Distância Epicentral, Profundidade, PGA).
 
 ### 3.2. Separação Treino / Teste em Estações Conhecidas (Data Split)
-* **Agrupamento**: Eventos indivisíveis agrupados por `seismic_id`.
-* **Restrições e Objetivo**: Fixa `13` Eventos no teste (`config.V2_TEST_EVENT_COUNT`), minimiza o desvio absoluto para `20%` dos Registros elegíveis (`config.V2_TARGET_TEST_RATIO = 0.2`) via otimização binária restrita (`scipy.optimize.milp` / HiGHS) e garante que toda estação presente no teste possua histórico no treino antes do LOF.
-* **Desempate Determinístico**: Ordena `seismic_id` lexicograficamente, permuta com `numpy.random.PCG64(config.RANDOM_STATE)` e fixa cada Evento no treino quando ainda houver solução com o mesmo ótimo primário. Inviabilidade ou ausência de comprovação do ótimo falham explicitamente.
+* **Protocolo**: `known_stations_mw_stratified_v2`, agrupando Eventos indivisíveis por `seismic_id`, preservando estações conhecidas e estratificando por `gcmt_mw` antes do LOF (sem exigir 13 Eventos fixos; `test_event_count` é rejeitado).
+* **Guia canônico**: Consulte `data_preparation.py` (e o ADR 0004) para os limites dos quatro estratos, os seis critérios lexicográficos sobre `config.V2_TARGET_TEST_RATIO = 0.2` (`1/5`), a certificação via `scipy.optimize.milp` e o desempate determinístico com `PCG64(config.RANDOM_STATE)`.
 
 ### 3.3. Tratamento de Outliers (LOF)
 * **Algoritmo**: Local Outlier Factor (LOF) com 200 vizinhos (`config.V2_LOF_N_NEIGHBORS = 200`) e contaminação de `0.001` sobre `config.V2_OUTLIER_FEATURES` (usando `gcmt_mw`).
@@ -40,14 +39,14 @@ Os perfis espectrais são construídos exclusivamente a partir dos `record_id` e
    * `spectral_vert_means`: Média do componente vertical `V`.
 3. **Clusterização (KMeans) e Mapa Único**:
    * Ajusta `MinMaxScaler` individual por estação e `KMeans` (`n_init=10`, semente explícita `config.RANDOM_STATE`) **somente sobre os perfis de treino**, preservando `config.OPTIMAL_K_VALUES`:
-     * `spectral_coefs`: K = 5
+     * `spectral_coefs`: K = 4
      * `spectral_means`: K = 4
      * `spectral_horiz_means`: K = 4
-     * `spectral_vert_means`: K = 3
+     * `spectral_vert_means`: K = 4
    * Produz um único mapa `station_key -> cluster_id` por representação, aplicado a `train_df` e `test_df`. Estação sem rótulo no mapa de treino gera erro explícito (sem consultar PSA de teste).
 
 ## 4. Persistência, Avaliação e Limites Metodológicos
 * `ExperimentContext` (`experiment_context.json`, `support_counts.csv`, `profile_<rep>.csv`) registra hashes dos 7 insumos, configuração, grade, IDs do split, política de histórico e mapas vinculados.
 * Os pipelines são salvos localmente (`.joblib` / `.keras`) com vínculo `.meta.json` (`save_pipelines` / `load_pipelines`), rejeitando artefatos legados incompatíveis (como os resultados históricos em `./paper_1_results_revised/`).
-* **Limites metodológicos**: O split externo avalia novos Eventos em estações conhecidas (não generaliza para estações nunca observadas); a validação interna por fold de tuning e o pré-processamento interno da DNN permanecem separados desta etapa.
+* **Limites metodológicos**: O split externo avalia novos Eventos em estações conhecidas por meio de uma **única partição** estratificada (não demonstra generalização para estações nunca observadas nem estabilidade entre splits); a validação interna por fold de tuning e o pré-processamento interno da DNN permanecem separados desta etapa. Consulte o guia canônico em `data_preparation.py`.
 * **Reprodutibilidade**: Seeds fixadas globalmente (`config.RANDOM_STATE = 42`) e verificadas por `python test_determinism.py`.

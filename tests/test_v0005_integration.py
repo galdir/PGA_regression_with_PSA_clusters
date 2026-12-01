@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
@@ -36,6 +37,24 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _stratum_deviations(
+    strata_diag: dict[str, Any],
+    stratum_keys: list[str],
+    metric: str,
+    target_ratio: Fraction,
+) -> list[Fraction]:
+    return [
+        abs(
+            Fraction(
+                strata_diag[key]["test"][metric],
+                strata_diag[key]["eligible"][metric],
+            )
+            - target_ratio
+        )
+        for key in stratum_keys
+    ]
+
+
 def test_legacy_psa_csvs_and_config_removed():
     """Os dois CSVs PSA legados e a referência RAW_EARTHQUAKES_PSA_PATH foram removidos."""
     assert not (REPO_ROOT / "earthquakes_psa.csv").exists()
@@ -67,23 +86,82 @@ def test_v0005_snapshot_integrated_preparation_counts_split_profiles_and_hashes(
     assert len(prepared.exclusions_df) == 1687 - 1647
     assert {"record_id", "reasons", "fields"}.issubset(prepared.exclusions_df.columns)
 
-    # 3. Split aprovado: 13 eventos de teste, 59 de treino, 329/1318 registros, estações conhecidas
-    assert counts["test_events"] == 13
-    assert counts["train_events"] == 59
-    assert counts["test_records"] == 329
-    assert counts["train_pre_lof_records"] == 1318
+    # 3. Split estratificado por Mw GCMT (sem exigir 13 eventos fixos)
+    split_info = prepared.split_info
+    assert split_info is not None
+    assert split_info["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert split_info["target_test_ratio_rational"] == {
+        "numerator": 1,
+        "denominator": 5,
+        "text": "1/5",
+    }
+
+    expected_eligible_by_stratum = {
+        "mw_le_6_08": 328,
+        "mw_6_08_to_6_5": 482,
+        "mw_6_5_to_7_2": 400,
+        "mw_gt_7_2": 437,
+    }
+    expected_test_by_stratum = {
+        "mw_le_6_08": 66,
+        "mw_6_08_to_6_5": 96,
+        "mw_6_5_to_7_2": 80,
+        "mw_gt_7_2": 88,
+    }
+    strata_diag = split_info["strata"]
+    stratum_keys = list(expected_eligible_by_stratum.keys())
+    assert list(strata_diag.keys()) == stratum_keys
+    for stratum_key, expected_eligible in expected_eligible_by_stratum.items():
+        stratum_diag = strata_diag[stratum_key]
+        assert stratum_diag["eligible"]["records"] == expected_eligible
+        assert stratum_diag["test"]["records"] == expected_test_by_stratum[stratum_key]
+        assert (
+            stratum_diag["train_pre_lof"]["records"]
+            == expected_eligible - expected_test_by_stratum[stratum_key]
+        )
+        assert stratum_diag["train_pre_lof"]["events"] >= 1
+        assert stratum_diag["test"]["events"] >= 1
+
+    assert counts["test_records"] == 330
+    assert counts["train_pre_lof_records"] == 1317
+    assert counts["test_events"] == len(split_info["test_event_ids"])
+    assert counts["train_events"] == len(split_info["train_event_ids"])
+    assert counts["test_events"] + counts["train_events"] == 72
     assert counts["train_post_lof_records"] == len(prepared.train_df)
-    assert counts["train_post_lof_records"] <= 1318
-    assert len(prepared.train_pre_lof_df) == 1318
-    assert len(prepared.test_df) == 329
+    assert counts["train_post_lof_records"] <= 1317
+    assert counts["lof_removed_records"] == 1317 - len(prepared.train_df)
+    assert len(prepared.train_pre_lof_df) == 1317
+    assert len(prepared.test_df) == 330
     assert set(prepared.train_pre_lof_df["record_id"]).isdisjoint(
         set(prepared.test_df["record_id"])
+    )
+    assert set(prepared.train_pre_lof_df["seismic_id"]).isdisjoint(
+        set(prepared.test_df["seismic_id"])
     )
     assert len(prepared.train_pre_lof_df) + len(prepared.test_df) == 1647
 
     train_stations = set(prepared.train_pre_lof_df["station_key"].astype(str))
     test_stations = set(prepared.test_df["station_key"].astype(str))
     assert test_stations.issubset(train_stations)
+
+    # Coerência exata dos seis objetivos racionais e evidências com as contagens efetivas
+    target_ratio = Fraction(1, 5)
+    record_deviations = _stratum_deviations(strata_diag, stratum_keys, "records", target_ratio)
+    event_deviations = _stratum_deviations(strata_diag, stratum_keys, "events", target_ratio)
+    expected_objectives = [
+        max(record_deviations),
+        sum(record_deviations),
+        abs(Fraction(counts["test_records"], counts["eligible_records"]) - target_ratio),
+        max(event_deviations),
+        sum(event_deviations),
+        abs(Fraction(counts["test_events"], counts["eligible_events"]) - target_ratio),
+    ]
+    assert len(split_info["objective_vector_rational"]) == 6
+    assert len(split_info["optimization_evidence"]) == 6
+    for idx, expected_value in enumerate(expected_objectives):
+        recorded = split_info["objective_vector_rational"][idx]
+        assert Fraction(recorded["numerator"], recorded["denominator"]) == expected_value
+        assert split_info["optimization_evidence"][idx]["certified"] is True
 
     # 4. Suporte dos 380 períodos [0.1, 2.0] s e invariantes dos mapas de treino
     assert len(prepared.support_counts) == 380
@@ -101,11 +179,43 @@ def test_v0005_snapshot_integrated_preparation_counts_split_profiles_and_hashes(
     loaded_ctx = load_experiment_context(ctx_dir)
     assert loaded_ctx.publication_version == "v0005"
     assert loaded_ctx.analysis_magnitude_column == "gcmt_mw"
+    reloaded_split_info = loaded_ctx.split["split_info"]
+    assert reloaded_split_info["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert (
+        reloaded_split_info["target_test_ratio_rational"]
+        == split_info["target_test_ratio_rational"]
+    )
+    assert (
+        reloaded_split_info["objective_vector_rational"]
+        == split_info["objective_vector_rational"]
+    )
+    assert (
+        reloaded_split_info["optimization_evidence"]
+        == split_info["optimization_evidence"]
+    )
+    assert reloaded_split_info["train_event_ids"] == split_info["train_event_ids"]
+    assert reloaded_split_info["test_event_ids"] == split_info["test_event_ids"]
+    expected_lof_removed = sorted(
+        set(prepared.train_pre_lof_df["record_id"].astype(str))
+        - set(prepared.train_df["record_id"].astype(str))
+    )
+    assert loaded_ctx.split["lof_removed_record_ids"] == expected_lof_removed
+    assert len(loaded_ctx.split["lof_removed_record_ids"]) == counts["lof_removed_records"]
+    assert loaded_ctx.cluster_maps == prepared.cluster_maps
+    for rep, df_prof in prepared.profiles.items():
+        pd.testing.assert_frame_equal(loaded_ctx.profiles[rep], df_prof)
+    pd.testing.assert_frame_equal(loaded_ctx.support_counts, prepared.support_counts)
 
     new_event = prepared.test_df[["record_id", "seismic_id", "station_key"]].head(3).copy()
     labeled = assign_clusters_from_context(new_event, loaded_ctx, cluster_col="all")
     for col in config.CLUSTER_COLUMNS:
         assert (labeled[col].to_numpy() == prepared.test_df[col].head(3).to_numpy()).all()
+
+    unknown_station_df = pd.DataFrame(
+        [{"record_id": "rec_unknown", "seismic_id": "eq_unknown", "station_key": "UNKNOWN_STA_XYZ"}]
+    )
+    with pytest.raises(ValueError, match="UNKNOWN_STA_XYZ"):
+        assign_clusters_from_context(unknown_station_df, loaded_ctx, cluster_col="all")
 
     # 6. Hashes dos 7 insumos permanecem inalterados e diagnósticos registram fontes e IDs
     hashes_after = {str(p): _sha256(p) for p in SNAPSHOT_INPUT_PATHS}
@@ -114,8 +224,8 @@ def test_v0005_snapshot_integrated_preparation_counts_split_profiles_and_hashes(
     assert Path(prepared.diagnostics["pga_path"]).name == "earthquakes_pga.csv"
     assert Path(prepared.diagnostics["psa_dir"]).name == "v0005"
     assert len(prepared.diagnostics["input_hashes"]) == 7
-    assert len(prepared.split_info["train_event_ids"]) == 59
-    assert len(prepared.split_info["test_event_ids"]) == 13
+    assert len(prepared.split_info["train_event_ids"]) == counts["train_events"]
+    assert len(prepared.split_info["test_event_ids"]) == counts["test_events"]
     assert prepared.exclusions_df["record_id"].notna().all()
 
 
@@ -163,8 +273,9 @@ def test_maintained_consumers_prepare_v0005_without_legacy_csvs(
         generate_plots=False,
         train_fn=surrogate_train,
     )
-    assert seen_main["n_test"] == 329
+    assert seen_main["n_test"] == 330
     assert main_res["prepared"].diagnostics["publication_version"] == "v0005"
+    assert main_res["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v2"
 
     # 3. run_tuning.py: preparação v0005 sem otimização completa
     from types import SimpleNamespace
@@ -191,6 +302,7 @@ def test_maintained_consumers_prepare_v0005_without_legacy_csvs(
     assert seen_tuning["called"] is True
     assert seen_tuning["groups_name"] == "seismic_id"
     assert tuning_res["prepared"].diagnostics["publication_version"] == "v0005"
+    assert tuning_res["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v2"
 
     # 4. run_cluster_analysis.py: preparação v0005 sem gerar imagens reais
     cluster_analysis_result = run_cluster_analysis.run_cluster_analysis_flow(
@@ -201,6 +313,10 @@ def test_maintained_consumers_prepare_v0005_without_legacy_csvs(
         silhouette_plot_fn=lambda *a, **kw: None,
     )
     assert cluster_analysis_result["prepared"].diagnostics["publication_version"] == "v0005"
+    assert (
+        cluster_analysis_result["prepared"].split_info["protocol_id"]
+        == "known_stations_mw_stratified_v2"
+    )
     assert len(cluster_analysis_result["prepared"].support_counts) == 380
 
     # 5. generate_figures.py: preparação v0005 sem plotar figuras científicas
@@ -219,6 +335,7 @@ def test_maintained_consumers_prepare_v0005_without_legacy_csvs(
         },
     )
     assert fig_res["prepared"].diagnostics["publication_version"] == "v0005"
+    assert fig_res["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v2"
 
     # 6. main.ipynb: contrato v0005 sem CSVs legados
     nb = json.loads((REPO_ROOT / "main.ipynb").read_text(encoding="utf-8"))

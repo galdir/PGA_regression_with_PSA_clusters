@@ -1166,7 +1166,7 @@ def prepare_v2_population(
         )
         if len(train_pre_lof_df) > 1:
             # Limita n_neighbors ao máximo disponível em amostras sintéticas pequenas;
-            # na população v0005 (1.318 registros de treino) preserva o padrão de 200.
+            # na população v0005 (1.317 registros de treino pré-LOF) preserva o padrão de 200.
             configured_neighbors = int(
                 cfg.get("lof_n_neighbors", config.V2_LOF_N_NEIGHBORS)
             )

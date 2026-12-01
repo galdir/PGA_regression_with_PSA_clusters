@@ -95,9 +95,9 @@ Saída e efeitos observáveis
   estação e período, somente Registros com ``V``, ``H1`` e ``H2``
   simultaneamente válidos por ``psa_invalid_periods.csv`` e finitos contribuem
   com pesos iguais. A normalização individual por estação e o ``KMeans``
-  (``n_init=10``, semente explícita, ``K=5/4/4/3``) são ajustados somente no
-  treino, gerando um mapa único ``station_key -> cluster_id`` aplicado a
-  ``train_df`` e ``test_df``.
+  (``n_init=10``, semente explícita, ``config.OPTIMAL_K_VALUES`` = ``4`` para
+  as quatro representações) são ajustados somente no treino, gerando um mapa
+  único ``station_key -> cluster_id`` aplicado a ``train_df`` e ``test_df``.
 
 Política de contrato, limites e falhas
 --------------------------------------
@@ -106,9 +106,15 @@ Política de contrato, limites e falhas
   e ``main.ipynb``) utilizam exclusivamente o contrato ``v0005``. Os dois CSVs
   PSA legados foram removidos e não há fallback silencioso.
 - **Limite metodológico do split e dos clusters**: a divisão avalia novos
-  Eventos em estações conhecidas (com histórico no treino); não demonstra
-  generalização para estações nunca observadas e não altera a validação interna
-  por fold de tuning nem o pré-processamento da DNN.
+  Eventos em estações conhecidas (com histórico no treino) por meio de uma
+  **única partição** estratificada; não demonstra generalização para estações
+  nunca observadas, **não demonstra estabilidade entre diferentes splits** e não
+  altera a validação interna por fold de tuning nem o pré-processamento da DNN.
+  As contagens do snapshot ``v0005`` (por exemplo, 1.647 Registros elegíveis em
+  72 Eventos e 149 estações, com 330 Registros de teste e 1.317 de treino
+  pré-LOF) são **exemplos verificáveis** desse acervo, não invariantes de
+  publicações futuras; redução de RMSE ou ganho dos clusters não são critérios
+  de aceite desta preparação.
 - No caminho v2, ausência de artefatos, divergência de hash, identidade vazia ou
   duplicada, inconsistência entre ``NaN`` e ``psa_invalid_periods.csv``,
   conflito de identidade ou mistura/contradição de ``gcmt_mw`` no mesmo

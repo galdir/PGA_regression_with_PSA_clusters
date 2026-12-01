@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import config
 from data_preparation import prepare_data
 from test_v0005_preparation import _make_pga_row
 
@@ -625,7 +626,7 @@ def test_clustering_seam3_test_independence_shared_station_reproducibility_and_m
 
 
 def test_clustering_seam4_snapshot_v0005_380_points_k_and_reproducibility():
-    """Seam 4: snapshot v0005 com 380 pontos, 149 estações, K=(5,4,4,3) e reprodutibilidade."""
+    """Seam 4: snapshot v0005 com 380 pontos, 149 estações, K configurados e reprodutibilidade."""
     pga_path = Path("earthquakes_pga.csv")
     psa_dir = Path("publicacoes_psa/v0005")
     before = {
@@ -649,12 +650,7 @@ def test_clustering_seam4_snapshot_v0005_380_points_k_and_reproducibility():
     assert len(res1.support_counts.columns) == 149
     assert int(res1.support_counts.to_numpy().min()) >= 1
 
-    expected_k = {
-        "spectral_coefs": 5,
-        "spectral_means": 4,
-        "spectral_horiz_means": 4,
-        "spectral_vert_means": 3,
-    }
+    expected_k = dict(config.OPTIMAL_K_VALUES)
     assert res1.diagnostics["clustering"]["k_values"] == expected_k
     assert res1.diagnostics["clustering"]["period_count"] == 380
     assert res1.diagnostics["clustering"]["history_scope"] == "train_pre_lof"
