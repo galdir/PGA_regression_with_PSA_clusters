@@ -168,6 +168,7 @@ from psa_v2 import (
     assign_clusters_from_context,
     build_experiment_context,
     build_model_binding,
+    format_preparation_summary,
     load_experiment_context,
     prepare_v2_population,
     save_experiment_context,

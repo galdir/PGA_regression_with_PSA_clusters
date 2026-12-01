@@ -12,13 +12,14 @@ Pré-requisitos e entradas
 - Catálogo PGA (padrão: ``config.RAW_EARTHQUAKES_PGA_PATH``) e diretório da
   publicação PSA v2 (padrão: ``config.DEFAULT_PSA_V2_DIR`` = ``publicacoes_psa/v0005``).
 - Os dados são preparados exclusivamente via ``data_preparation.prepare_data(use_v2=True, ...)``,
-  usando ``gcmt_mw`` como magnitude da análise (preservando ``magnitude`` e
-  ``magnitude_type`` originais como metadados), ``seismic_id`` como identidade de
+  seguindo o protocolo estratificado por ``gcmt_mw`` em estações conhecidas
+  (``known_stations_mw_stratified_v2``, com ``seismic_id`` como identidade de
   Evento/grupo e perfis/clusters calculados apenas com o histórico de treino
-  pré-LOF (sem uso de PSA de teste).
+  pré-LOF). Consulte o guia canônico em ``data_preparation.py`` (e o ADR 0004)
+  para detalhes do protocolo, restrições e critérios lexicográficos.
 - Os caminhos de salvamento e carregamento vinculam os modelos ao
-  ``ExperimentContext`` (``.meta.json``) e rejeitam artefatos antigos sem vínculo
-  ou gerados sob outro experimento/magnitude/split.
+  ``ExperimentContext`` (``.meta.json``) e rejeitam artefatos antigos ou
+  incompatíveis gerados sob outro experimento, protocolo, magnitude ou split.
 
 Como executar
 -------------
@@ -68,6 +69,7 @@ import config
 from data_preparation import (
     PreparedData,
     build_experiment_context,
+    format_preparation_summary,
     prepare_data,
     save_experiment_context,
 )
@@ -204,35 +206,11 @@ def _train_evaluate_dnn(
 
 def _print_preparation_summary(prepared: PreparedData) -> None:
     """Exibe resumo diagnóstico da preparação compartilhada v0005."""
-    counts = prepared.diagnostics["counts"]
-    df_train_pre = prepared.train_pre_lof_df
+    print(format_preparation_summary(prepared))
     df_train = prepared.train_df
-    df_test = prepared.test_df
-    assert df_train_pre is not None and df_train is not None and df_test is not None
-
-    print("1. Preparação compartilhada (contrato PSA v2 / v0005) concluída:")
-    print(f"   -> Publicação PSA: {prepared.diagnostics.get('publication_version')}")
-    print(f"   -> Magnitude da análise: {config.ANALYSIS_MAGNITUDE_COLUMN}")
-    print(f"   -> Registros no catálogo: {counts['catalog_records']}")
-    print(f"   -> Registros elegíveis: {counts['eligible_records']}")
-    print(
-        f"   -> Treino pré-LOF: {len(df_train_pre)} | "
-        f"Treino pós-LOF: {len(df_train)} | Teste: {len(df_test)}"
-    )
-    print(
-        f"   -> Eventos (seismic_id) - Treino: {df_train['seismic_id'].nunique()} | "
-        f"Teste: {df_test['seismic_id'].nunique()}"
-    )
-    overlap = set(df_train["seismic_id"]).intersection(set(df_test["seismic_id"]))
-    print(f"   -> Sobreposição de seismic_id entre Treino e Teste: {len(overlap)}")
-    if "magnitude_cat" in df_train.columns:
+    if df_train is not None and "depth_cat" in df_train.columns:
         print(
-            f"   -> Categorias de Magnitude ({config.ANALYSIS_MAGNITUDE_COLUMN}):\n"
-            f"{df_train['magnitude_cat'].value_counts().to_string()}"
-        )
-    if "depth_cat" in df_train.columns:
-        print(
-            f"   -> Categorias de Profundidade:\n"
+            f"   -> Categorias de Profundidade (treino pós-LOF):\n"
             f"{df_train['depth_cat'].value_counts().to_string()}"
         )
 

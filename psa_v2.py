@@ -2107,3 +2107,85 @@ def validate_model_binding(
                 f"(K={rep_binding.get('k')}, seed={rep_binding.get('random_state')}) vs "
                 f"contexto (K={ctx_rep['k']}, seed={ctx_rep['random_state']})."
             )
+
+
+def format_preparation_summary(prepared: PreparedData) -> str:
+    """Formata resumo diagnóstico da preparação v0005 com protocolo, objetivos e estratos.
+
+    Assume que ``prepared.diagnostics['counts']`` contém as contagens básicas
+    da população. Quando ``prepared.split_info`` ou os DataFrames de partição
+    estão ausentes (ex.: ``run_split=False``), exibe apenas o resumo da
+    população sem a seção de protocolo, objetivos e estratos.
+    """
+    counts = prepared.diagnostics["counts"]
+    lines = [
+        "1. Preparação compartilhada (contrato PSA v2 / v0005) concluída:",
+        f"   -> Publicação PSA: {prepared.diagnostics.get('publication_version')}",
+        f"   -> Magnitude da análise: {config.ANALYSIS_MAGNITUDE_COLUMN}",
+        f"   -> Registros no catálogo: {counts['catalog_records']}",
+        f"   -> Registros elegíveis: {counts['eligible_records']}",
+    ]
+
+    split_info = prepared.split_info
+    df_train_pre = prepared.train_pre_lof_df
+    df_train = prepared.train_df
+    df_test = prepared.test_df
+    if split_info is not None and df_train_pre is not None and df_train is not None and df_test is not None:
+        ratio_rational = split_info.get("target_test_ratio_rational") or {}
+        ratio_str = (
+            f"{ratio_rational.get('numerator')}/{ratio_rational.get('denominator')}"
+            if "numerator" in ratio_rational and "denominator" in ratio_rational
+            else str(split_info.get("target_test_ratio"))
+        )
+        lines.append(
+            f"   -> Protocolo de split: {split_info.get('protocol_id')} "
+            f"(v{split_info.get('protocol_version')}) | Alvo: {ratio_str} | "
+            f"Semente: {split_info.get('random_state')}"
+        )
+        lines.append(
+            f"   -> Registros - Treino pré-LOF: {len(df_train_pre)} | "
+            f"Removidos LOF: {counts.get('lof_removed_records', len(df_train_pre) - len(df_train))} | "
+            f"Treino pós-LOF: {len(df_train)} | Teste: {len(df_test)}"
+        )
+        lines.append(
+            f"   -> Eventos (seismic_id) - Treino pré-LOF: {df_train_pre['seismic_id'].nunique()} | "
+            f"Treino pós-LOF: {df_train['seismic_id'].nunique()} | "
+            f"Teste: {df_test['seismic_id'].nunique()}"
+        )
+        split_counts = split_info.get("counts") or {}
+        lines.append(
+            f"   -> Estações - Treino: {split_counts.get('train_stations', df_train_pre['station_key'].nunique())} | "
+            f"Teste: {split_counts.get('test_stations', df_test['station_key'].nunique())}"
+        )
+        overlap = set(df_train_pre["seismic_id"]).intersection(set(df_test["seismic_id"]))
+        lines.append(f"   -> Sobreposição de seismic_id entre Treino e Teste: {len(overlap)}")
+
+        obj_rational = split_info.get("objective_vector_rational") or []
+        if obj_rational:
+            lines.append("   -> Seis objetivos lexicográficos (pré-LOF):")
+            for idx, item in enumerate(obj_rational, start=1):
+                lines.append(
+                    f"      {idx}. {item['criterion']}: "
+                    f"{item['numerator']}/{item['denominator']} ({item['float_value']:.6f})"
+                )
+
+        strata = split_info.get("strata") or {}
+        post_lof_by_stratum = counts.get("train_post_lof_by_stratum") or {}
+        if strata:
+            lines.append("   -> Distribuição por Estrato de magnitude (Registros / Eventos):")
+            for stratum_id, stratum_data in strata.items():
+                eligible = stratum_data["eligible"]
+                pre_lof = stratum_data["train_pre_lof"]
+                post_lof = post_lof_by_stratum.get(stratum_id, {})
+                test_stratum = stratum_data["test"]
+                lines.append(
+                    f"      - {stratum_data['label']} [{stratum_id}]: "
+                    f"Elegível {eligible['records']}R/{eligible['events']}E | "
+                    f"Pré-LOF {pre_lof['records']}R/{pre_lof['events']}E | "
+                    f"Pós-LOF {post_lof.get('records', '?')}R/{post_lof.get('events', '?')}E | "
+                    f"Teste {test_stratum['records']}R/{test_stratum['events']}E "
+                    f"(fração R={test_stratum['stratum_test_fraction_records']:.3f}, "
+                    f"E={test_stratum['stratum_test_fraction_events']:.3f})"
+                )
+
+    return "\n".join(lines)

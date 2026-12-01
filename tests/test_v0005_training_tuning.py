@@ -15,20 +15,36 @@ from test_v0005_preparation import _make_pga_row
 
 
 def _make_training_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
-    """Cria publicação controlada com magnitude original != gcmt_mw e 1 evento de teste."""
+    """Cria publicação controlada com magnitude original != gcmt_mw e 4 estratos."""
     periods = [0.1, 0.5, 1.0, 2.0]
     pga_rows = [
-        _make_pga_row("EV1/STA1_01", "EV1", "STA1", "STA1_01", pga=10.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.6),
-        _make_pga_row("EV1/STA2_01", "EV1", "STA2", "STA2_01", pga=11.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.6),
-        _make_pga_row("EV1/STA3_01", "EV1", "STA3", "STA3_01", pga=12.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.6),
-        _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", pga=13.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.7),
-        _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", pga=14.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.7),
-        _make_pga_row("EV2/STA3_01", "EV2", "STA3", "STA3_01", pga=14.5, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.7),
-        _make_pga_row("EV4/STA1_01", "EV4", "STA1", "STA1_01", pga=15.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
-        _make_pga_row("EV4/STA2_01", "EV4", "STA2", "STA2_01", pga=16.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
-        _make_pga_row("EV4/STA3_01", "EV4", "STA3", "STA3_01", pga=17.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
-        _make_pga_row("EV3/STA1_01", "EV3", "STA1", "STA1_01", pga=18.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=6.9),
-        _make_pga_row("EV3/STA2_01", "EV3", "STA2", "STA2_01", pga=19.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=6.9),
+        # Estrato 1: Mw <= 6.08 (EV2 é forçado ao treino por ser o único com STA4)
+        _make_pga_row("EV1/STA1_01", "EV1", "STA1", "STA1_01", pga=10.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=5.8),
+        _make_pga_row("EV1/STA2_01", "EV1", "STA2", "STA2_01", pga=11.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=5.8),
+        _make_pga_row("EV1/STA3_01", "EV1", "STA3", "STA3_01", pga=12.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=5.8),
+        _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", pga=13.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0),
+        _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", pga=14.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0),
+        # Outlier extremo em PGA para ser removido pelo LOF sem sair do histórico pré-LOF
+        _make_pga_row("EV2/STA3_01", "EV2", "STA3", "STA3_01", pga=5000.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0),
+        _make_pga_row("EV2/STA4_01", "EV2", "STA4", "STA4_01", pga=14.5, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0),
+        # Estrato 2: 6.08 < Mw <= 6.5
+        _make_pga_row("EV3/STA1_01", "EV3", "STA1", "STA1_01", pga=15.0, magnitude=5.7, magnitude_type="Ms", gcmt_mw=6.3),
+        _make_pga_row("EV3/STA2_01", "EV3", "STA2", "STA2_01", pga=16.0, magnitude=5.7, magnitude_type="Ms", gcmt_mw=6.3),
+        _make_pga_row("EV4/STA1_01", "EV4", "STA1", "STA1_01", pga=17.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.5),
+        _make_pga_row("EV4/STA2_01", "EV4", "STA2", "STA2_01", pga=18.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.5),
+        _make_pga_row("EV4/STA3_01", "EV4", "STA3", "STA3_01", pga=19.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.5),
+        # Estrato 3: 6.5 < Mw <= 7.2
+        _make_pga_row("EV5/STA1_01", "EV5", "STA1", "STA1_01", pga=20.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
+        _make_pga_row("EV5/STA2_01", "EV5", "STA2", "STA2_01", pga=21.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
+        _make_pga_row("EV5/STA3_01", "EV5", "STA3", "STA3_01", pga=22.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
+        _make_pga_row("EV6/STA1_01", "EV6", "STA1", "STA1_01", pga=23.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.1),
+        _make_pga_row("EV6/STA2_01", "EV6", "STA2", "STA2_01", pga=24.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.1),
+        # Estrato 4: Mw > 7.2
+        _make_pga_row("EV7/STA1_01", "EV7", "STA1", "STA1_01", pga=25.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.5),
+        _make_pga_row("EV7/STA2_01", "EV7", "STA2", "STA2_01", pga=26.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.5),
+        _make_pga_row("EV7/STA3_01", "EV7", "STA3", "STA3_01", pga=27.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.5),
+        _make_pga_row("EV8/STA1_01", "EV8", "STA1", "STA1_01", pga=28.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.8),
+        _make_pga_row("EV8/STA2_01", "EV8", "STA2", "STA2_01", pga=29.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.8),
     ]
     spectra: dict[str, list[float]] = {}
     for r in pga_rows:
@@ -41,6 +57,10 @@ def _make_training_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
             spectra[f"{rid}::V"] = [8.0, 4.0, 2.0, 1.0]
             spectra[f"{rid}::H1"] = [16.0, 8.0, 4.0, 2.0]
             spectra[f"{rid}::H2"] = [16.0, 8.0, 4.0, 2.0]
+        elif r["station_key"] == "STA4":
+            spectra[f"{rid}::V"] = [3.0, 3.0, 6.0, 6.0]
+            spectra[f"{rid}::H1"] = [6.0, 6.0, 12.0, 12.0]
+            spectra[f"{rid}::H2"] = [6.0, 6.0, 12.0, 12.0]
         else:
             spectra[f"{rid}::V"] = [1.0, 5.0, 5.0, 1.0]
             spectra[f"{rid}::H1"] = [1.0, 10.0, 10.0, 1.0]
@@ -53,7 +73,6 @@ def _make_training_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
         spectra_by_series=spectra,
     )
     cfg = {
-        "test_event_count": 1,
         "target_test_ratio": 0.2,
         "lof_n_neighbors": 3,
         "k_values": {
@@ -66,8 +85,20 @@ def _make_training_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
     return pga_path, psa_dir, cfg
 
 
+def _assert_protocol_summary_stdout(stdout: str) -> None:
+    """Confere que o resumo impresso expõe protocolo, objetivos, LOF e estratos."""
+    assert "known_stations_mw_stratified_v2" in stdout
+    assert "Pré-LOF" in stdout or "pré-LOF" in stdout
+    assert "Pós-LOF" in stdout or "pós-LOF" in stdout
+    assert "max_record_stratum_dev" in stdout
+    assert "total_event_dev" in stdout
+    assert "Mw <= 6.08" in stdout
+    assert "Mw > 7.2" in stdout
+
+
 def test_training_seam1_uses_prepare_data_v2_gcmt_mw_seismic_id_and_shared_partition(
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ):
     """Seam 1: main.run_training_pipeline consome prepare_data(use_v2=True), gcmt_mw e seismic_id."""
     import main as main_module
@@ -156,21 +187,31 @@ def test_training_seam1_uses_prepare_data_v2_gcmt_mw_seismic_id_and_shared_parti
         assert call["train_seismic_ids"].isdisjoint(call["test_seismic_ids"])
         assert all(m < 6.0 for m in call["preserved_mag"])
         assert all(mt == "Ms" for mt in call["preserved_mag_type"])
-        assert all(m >= 6.6 for m in call["analysis_mag"])
-        # gcmt_mw >= 6.6 -> categoria 3 (6.5, 7.2], ao contrário de magnitude < 6.0 -> categoria 1
-        assert all(cat == 3 for cat in call["mag_cats"])
+        assert min(call["analysis_mag"]) <= 6.08
+        assert max(call["analysis_mag"]) > 7.2
+        # gcmt_mw abrange os 4 estratos (1..4), ao contrário de magnitude < 6.0 -> apenas categoria 1
+        assert set(call["mag_cats"]) == {1, 2, 3, 4}
         if call["cluster_col"] is not None:
             assert call["cat_cols"] == [call["cluster_col"]]
         else:
             assert call["cat_cols"] == []
 
+    assert output["prepared"].split_info["protocol_id"] == expected_prepared.split_info["protocol_id"]
+    assert output["prepared"].split_info["objective_vector"] == expected_prepared.split_info["objective_vector"]
+    assert set(output["prepared"].train_pre_lof_df["record_id"].astype(str)) == set(
+        expected_prepared.train_pre_lof_df["record_id"].astype(str)
+    )
+    assert len(output["prepared"].train_pre_lof_df) > len(output["prepared"].train_df)
     assert output["prepared"].diagnostics["input_hashes"] == expected_prepared.diagnostics["input_hashes"]
     assert (results_dir / "experiments_results.csv").is_file()
     assert (context_dir / "experiment_context.json").is_file()
 
+    _assert_protocol_summary_stdout(capsys.readouterr().out)
+
 
 def test_tuning_seam2_uses_prepare_data_v2_gcmt_mw_seismic_id_and_consistent_split(
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ):
     """Seam 2: run_tuning.run_tuning_flow usa prepare_data(use_v2=True), gcmt_mw e seismic_id."""
     import json
@@ -229,7 +270,7 @@ def test_tuning_seam2_uses_prepare_data_v2_gcmt_mw_seismic_id_and_consistent_spl
         "dnn": make_surrogate_tuner("dnn"),
     }
 
-    run_tuning.run_tuning_flow(
+    tuning_out_base = run_tuning.run_tuning_flow(
         model="rf",
         cluster="none",
         trials=5,
@@ -240,7 +281,7 @@ def test_tuning_seam2_uses_prepare_data_v2_gcmt_mw_seismic_id_and_consistent_spl
         random_state=42,
         tuners=surrogates,
     )
-    run_tuning.run_tuning_flow(
+    tuning_out_cluster = run_tuning.run_tuning_flow(
         model="xgb",
         cluster="clusters_spectral_means",
         trials=5,
@@ -256,6 +297,17 @@ def test_tuning_seam2_uses_prepare_data_v2_gcmt_mw_seismic_id_and_consistent_spl
     expected_train_ids = set(expected_prepared.train_df["record_id"].astype(str))
     expected_groups = expected_prepared.train_df["seismic_id"].astype(str).tolist()
 
+    for tuning_out in (tuning_out_base, tuning_out_cluster):
+        prep = tuning_out["prepared"]
+        assert prep.split_info["protocol_id"] == expected_prepared.split_info["protocol_id"]
+        assert prep.split_info["objective_vector"] == expected_prepared.split_info["objective_vector"]
+        assert set(prep.train_pre_lof_df["record_id"].astype(str)) == set(
+            expected_prepared.train_pre_lof_df["record_id"].astype(str)
+        )
+        assert set(prep.test_df["record_id"].astype(str)) == set(
+            expected_prepared.test_df["record_id"].astype(str)
+        )
+
     for item in recorded:
         assert "gcmt_mw" in item["num_cols"]
         assert "magnitude" not in item["num_cols"]
@@ -263,7 +315,10 @@ def test_tuning_seam2_uses_prepare_data_v2_gcmt_mw_seismic_id_and_consistent_spl
         assert item["groups_name"] == "seismic_id"
         assert item["groups"] == expected_groups
         assert all(m < 6.0 for m in item["preserved_mag"])
-        assert all(m >= 6.6 for m in item["analysis_mag"])
+        assert min(item["analysis_mag"]) <= 6.08
+        assert max(item["analysis_mag"]) > 7.2
+
+    _assert_protocol_summary_stdout(capsys.readouterr().out)
 
     assert recorded[0]["cat_cols"] == []
     assert recorded[1]["cat_cols"] == ["clusters_spectral_means"]
@@ -348,6 +403,50 @@ def test_binding_seam3_save_reload_and_reject_incompatible_or_legacy(tmp_path: P
             load_existing=True,
             generate_plots=False,
         )
+
+    # Diagnóstico de incompatibilidade quando parâmetro do protocolo muda (ex: target_test_ratio)
+    cfg_other_ratio = {**cfg, "target_test_ratio": 0.25}
+    with pytest.raises(ValueError, match="context_hash|split_protocol|target_test_ratio"):
+        main_module.run_training_pipeline(
+            pga_path=str(pga_path),
+            psa_v2_dir=str(psa_dir),
+            prep_config=cfg_other_ratio,
+            results_dir=str(tmp_path / "results_other_ratio"),
+            trained_pipelines_dir=str(pipelines_dir),
+            context_dir=str(tmp_path / "context_other_ratio"),
+            cluster_cols=["clusters_spectral_means"],
+            random_state=42,
+            load_existing=True,
+            generate_plots=False,
+        )
+
+    # Configuração legada com test_event_count é rejeitada no treinamento
+    with pytest.raises(ValueError, match="test_event_count"):
+        main_module.run_training_pipeline(
+            pga_path=str(pga_path),
+            psa_v2_dir=str(psa_dir),
+            prep_config={**cfg, "test_event_count": 1},
+            results_dir=str(tmp_path / "results_legacy_cfg"),
+            trained_pipelines_dir=str(pipelines_dir),
+            context_dir=str(tmp_path / "context_legacy_cfg"),
+            cluster_cols=["clusters_spectral_means"],
+            random_state=42,
+            load_existing=True,
+            generate_plots=False,
+        )
+
+    # Artefato com vínculo de protocolo incompatível (ex: rótulo de outro protocolo) é rejeitado
+    import json
+    import shutil
+
+    tampered_dir = tmp_path / "tampered_pipelines"
+    shutil.copytree(pipelines_dir, tampered_dir)
+    meta_file = tampered_dir / "Base Surrogate.meta.json"
+    meta_payload = json.loads(meta_file.read_text(encoding="utf-8"))
+    meta_payload["split_protocol"]["protocol_id"] = "legacy_fixed_13"
+    meta_file.write_text(json.dumps(meta_payload, indent=2), encoding="utf-8")
+    with pytest.raises(ValueError, match="protocol_id|vínculo|incompatível"):
+        load_pipelines(str(tampered_dir), experiment_context=ctx, require_binding=True)
 
     # Artefato legado sem .meta.json é rejeitado com orientação clara
     legacy_dir = tmp_path / "legacy_pipelines"

@@ -13,8 +13,11 @@ Pré-requisitos e entradas
 - Catálogo PGA (padrão: ``config.RAW_EARTHQUAKES_PGA_PATH``) e diretório da
   publicação PSA v2 (padrão: ``config.DEFAULT_PSA_V2_DIR`` = ``publicacoes_psa/v0005``).
 - Os dados são carregados e preparados via ``data_preparation.prepare_data(use_v2=True, ...)``,
-  garantindo o mesmo split determinístico, remoção de outliers (LOF) e perfis/clusters
-  exclusivos de treino do fluxo principal (``main.py``), sem uso de PSA de teste.
+  compartilhando o protocolo estratificado por ``gcmt_mw`` em estações
+  conhecidas (``known_stations_mw_stratified_v2``), remoção de outliers (LOF) e
+  perfis/clusters exclusivos de treino do fluxo principal (``main.py``). Consulte
+  o guia canônico em ``data_preparation.py`` (e o ADR 0004) para detalhes do
+  protocolo, restrições e critérios lexicográficos.
 
 Como executar
 -------------
@@ -60,7 +63,7 @@ from typing import Any, Callable
 os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
 
 import config
-from data_preparation import prepare_data
+from data_preparation import format_preparation_summary, prepare_data
 from modeling import get_preprocessor, tune_dnn, tune_random_forest, tune_xgboost
 
 _DEFAULT_TRIALS = {"rf": 500, "xgb": 500, "dnn": 100}
@@ -124,6 +127,8 @@ def run_tuning_flow(
     )
     if prepared.train_df is None:
         raise ValueError("prepare_data(use_v2=True) não retornou train_df.")
+
+    print(format_preparation_summary(prepared))
 
     df_train = prepared.train_df
     X_train = df_train.drop(columns=["peak_ground_acceleration"])
