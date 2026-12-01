@@ -9,8 +9,8 @@ python -m pipreqs.pipreqs ./ --force
 python run_cluster_analysis.py
 
 python run_tuning.py --model rf --cluster none --trials 500
-python run_tuning.py --model xgb --cluster none --trials 500 
-python run_tuning.py --model dnn --cluster none --trials 100  
+python run_tuning.py --model xgb --cluster none --trials 500
+python run_tuning.py --model dnn --cluster none --trials 100
 
 
 python main.py

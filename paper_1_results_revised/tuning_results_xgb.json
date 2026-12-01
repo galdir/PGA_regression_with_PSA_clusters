@@ -1,14 +1,14 @@
 {
-    "best_score_neg_rmse": -43.83962982858971,
+    "best_score_neg_rmse": -45.86382431278771,
     "best_params": {
-        "learning_rate": 0.027351017371452124,
+        "learning_rate": 0.03795491387690149,
         "max_depth": 3,
-        "subsample": 0.9832778276344168,
-        "colsample_bytree": 0.8172517940001423,
-        "min_child_weight": 25,
-        "gamma": 0.00018209171964213663,
-        "reg_alpha": 0.25919094650450614,
-        "reg_lambda": 3.640519477696104,
-        "n_estimators": 188
+        "subsample": 0.6630395064693482,
+        "colsample_bytree": 0.5445041735851486,
+        "min_child_weight": 16,
+        "gamma": 0.0006371905134610812,
+        "reg_alpha": 0.29720206244144,
+        "reg_lambda": 1.4842564108138163,
+        "n_estimators": 174
     }
 }
