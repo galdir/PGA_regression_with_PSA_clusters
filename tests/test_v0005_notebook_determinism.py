@@ -19,20 +19,33 @@ from test_v0005_preparation import _make_pga_row
 
 
 def _make_determinism_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
-    """Cria publicação v2 controlada pequena para verificar determinismo."""
+    """Cria publicação v2 controlada com 4 estratos para verificar determinismo."""
     periods = [0.1, 0.5, 1.0, 2.0]
     pga_rows = [
-        _make_pga_row("EV1/STA1_01", "EV1", "STA1", "STA1_01", pga=10.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.6),
-        _make_pga_row("EV1/STA2_01", "EV1", "STA2", "STA2_01", pga=11.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.6),
-        _make_pga_row("EV1/STA3_01", "EV1", "STA3", "STA3_01", pga=12.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.6),
-        _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", pga=13.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.7),
-        _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", pga=14.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.7),
-        _make_pga_row("EV2/STA3_01", "EV2", "STA3", "STA3_01", pga=14.5, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.7),
-        _make_pga_row("EV4/STA1_01", "EV4", "STA1", "STA1_01", pga=15.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
-        _make_pga_row("EV4/STA2_01", "EV4", "STA2", "STA2_01", pga=16.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
-        _make_pga_row("EV4/STA3_01", "EV4", "STA3", "STA3_01", pga=17.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
-        _make_pga_row("EV3/STA1_01", "EV3", "STA1", "STA1_01", pga=18.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=6.9),
-        _make_pga_row("EV3/STA2_01", "EV3", "STA2", "STA2_01", pga=19.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=6.9),
+        # Estrato 1: Mw <= 6.08
+        _make_pga_row("EV1/STA1_01", "EV1", "STA1", "STA1_01", pga=10.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=5.8),
+        _make_pga_row("EV1/STA2_01", "EV1", "STA2", "STA2_01", pga=11.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=5.8),
+        _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", pga=13.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0),
+        _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", pga=14.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0),
+        _make_pga_row("EV2/STA3_01", "EV2", "STA3", "STA3_01", pga=14.5, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0),
+        # Estrato 2: 6.08 < Mw <= 6.5
+        _make_pga_row("EV3/STA1_01", "EV3", "STA1", "STA1_01", pga=15.0, magnitude=5.7, magnitude_type="Ms", gcmt_mw=6.3),
+        _make_pga_row("EV3/STA2_01", "EV3", "STA2", "STA2_01", pga=16.0, magnitude=5.7, magnitude_type="Ms", gcmt_mw=6.3),
+        _make_pga_row("EV4/STA1_01", "EV4", "STA1", "STA1_01", pga=17.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.5),
+        _make_pga_row("EV4/STA2_01", "EV4", "STA2", "STA2_01", pga=18.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.5),
+        _make_pga_row("EV4/STA3_01", "EV4", "STA3", "STA3_01", pga=19.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.5),
+        # Estrato 3: 6.5 < Mw <= 7.2
+        _make_pga_row("EV5/STA1_01", "EV5", "STA1", "STA1_01", pga=20.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
+        _make_pga_row("EV5/STA2_01", "EV5", "STA2", "STA2_01", pga=21.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
+        _make_pga_row("EV5/STA3_01", "EV5", "STA3", "STA3_01", pga=22.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
+        _make_pga_row("EV6/STA1_01", "EV6", "STA1", "STA1_01", pga=23.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.1),
+        _make_pga_row("EV6/STA2_01", "EV6", "STA2", "STA2_01", pga=24.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.1),
+        # Estrato 4: Mw > 7.2
+        _make_pga_row("EV7/STA1_01", "EV7", "STA1", "STA1_01", pga=25.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.5),
+        _make_pga_row("EV7/STA2_01", "EV7", "STA2", "STA2_01", pga=26.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.5),
+        _make_pga_row("EV7/STA3_01", "EV7", "STA3", "STA3_01", pga=27.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.5),
+        _make_pga_row("EV8/STA1_01", "EV8", "STA1", "STA1_01", pga=28.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.8),
+        _make_pga_row("EV8/STA2_01", "EV8", "STA2", "STA2_01", pga=29.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.8),
     ]
     spectra: dict[str, list[float]] = {}
     for row in pga_rows:
@@ -57,7 +70,6 @@ def _make_determinism_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, Any
         spectra_by_series=spectra,
     )
     cfg = {
-        "test_event_count": 1,
         "target_test_ratio": 0.2,
         "lof_n_neighbors": 3,
         "k_values": {
@@ -70,7 +82,10 @@ def _make_determinism_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, Any
     return pga_path, psa_dir, cfg
 
 
-def test_determinism_seam1_passes_for_equivalent_v2_runs(tmp_path: Path):
+def test_determinism_seam1_passes_for_equivalent_v2_runs(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+):
     """Seam 1: run_determinism_tests valida preparação v2 equivalente com mesma entrada, config e semente."""
     import test_determinism
 
@@ -83,6 +98,9 @@ def test_determinism_seam1_passes_for_equivalent_v2_runs(tmp_path: Path):
     )
     assert result["status"] == "passed"
     assert result["publication_version"] == "v0005"
+    assert result["protocol_id"] == "known_stations_mw_stratified_v2"
+    stdout = capsys.readouterr().out
+    assert "known_stations_mw_stratified_v2" in stdout
 
 
 def test_determinism_seam1_propagates_failure_on_divergence_and_nonzero_exit(
@@ -113,6 +131,26 @@ def test_determinism_seam1_propagates_failure_on_divergence_and_nonzero_exit(
             prep_config=cfg,
             random_state=42,
             prepare_fn=divergent_prepare,
+        )
+
+    split_calls = {"n": 0}
+
+    def divergent_split_info(**kwargs: Any):
+        split_calls["n"] += 1
+        prepared = prepare_data(**kwargs)
+        if split_calls["n"] == 2:
+            mutated_split = dict(prepared.split_info or {})
+            mutated_split["test_event_ids"] = list(mutated_split.get("test_event_ids", [])) + ["EV_EXTRA"]
+            return replace(prepared, split_info=mutated_split)
+        return prepared
+
+    with pytest.raises(AssertionError, match="split_info|Determinismo"):
+        test_determinism.run_determinism_tests(
+            pga_path=str(pga_path),
+            psa_v2_dir=str(psa_dir),
+            prep_config=cfg,
+            random_state=42,
+            prepare_fn=divergent_split_info,
         )
 
     # Verifica que o processo CLI também termina com código diferente de zero em divergência
@@ -175,13 +213,14 @@ def test_notebook_seam2_has_no_legacy_preparation_or_stale_outputs():
         "earthquake_id",
         "station_earthquakeid",
     ]
-    for token in forbidden:
+    for token in forbidden + ["test_event_count"]:
         assert token not in all_code, f"Token legado encontrado em main.ipynb: {token}"
 
     # Contrato v0005 compartilhado e contexto persistido
     required = [
         "prepare_data",
         "use_v2=True",
+        "format_preparation_summary",
         "V2_MODEL_NUM_FEATURES",
         "ANALYSIS_MAGNITUDE_COLUMN",
         "seismic_id",
@@ -199,8 +238,10 @@ def test_notebook_seam2_has_no_legacy_preparation_or_stale_outputs():
 
 def test_notebook_seam2_executes_preparation_and_context_with_surrogate_training(
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ):
     """Seam 2: executa células de preparação e contexto do notebook com treino substituto."""
+    from data_preparation import prepare_data
     from evaluation import load_pipelines, save_pipelines
 
     nb_path = Path(__file__).resolve().parent.parent / "main.ipynb"
@@ -244,6 +285,21 @@ def test_notebook_seam2_executes_preparation_and_context_with_surrogate_training
     df_test = namespace["df_test"]
 
     assert prepared.diagnostics["publication_version"] == "v0005"
+    assert prepared.split_info["protocol_id"] == "known_stations_mw_stratified_v2"
+    expected_prepared = prepare_data(
+        cluster_col="all",
+        pga_path=pga_path,
+        psa_v2_dir=psa_dir,
+        random_state=namespace["RANDOM_STATE"],
+        use_v2=True,
+        prep_config=cfg,
+    )
+    assert (
+        prepared.train_pre_lof_df["record_id"].tolist()
+        == expected_prepared.train_pre_lof_df["record_id"].tolist()
+    )
+    stdout = capsys.readouterr().out
+    assert "known_stations_mw_stratified_v2" in stdout
     assert set(df_train_clean["seismic_id"]).isdisjoint(set(df_test["seismic_id"]))
     assert loaded_context.context_hash == namespace["experiment_context"].context_hash
     assert "V2_MODEL_NUM_FEATURES" in dir(namespace["config"])

@@ -5,7 +5,10 @@ Objetivo
 Gerar as 14 figuras de análise do projeto consumindo exclusivamente a preparação
 compartilhada ``data_preparation.prepare_data(use_v2=True, cluster_col="all")``
 e os vínculos explícitos do contrato PSA v2 (``publicacoes_psa/v0005`` por padrão),
-sem depender do contrato PSA legado nem recalcular clusters com PSA de teste.
+seguindo o protocolo estratificado por ``gcmt_mw`` em estações conhecidas
+(``known_stations_mw_stratified_v2``, com ``seismic_id`` como identidade de
+Evento/grupo; consulte o guia canônico em ``data_preparation.py``), sem
+depender do contrato PSA legado nem recalcular clusters com PSA de teste.
 
 Pré-requisitos e entradas
 -------------------------
@@ -69,7 +72,11 @@ from sklearn.preprocessing import MinMaxScaler
 from yellowbrick.cluster import SilhouetteVisualizer
 
 import config
-from data_preparation import build_experiment_context, prepare_data
+from data_preparation import (
+    build_experiment_context,
+    format_preparation_summary,
+    prepare_data,
+)
 from evaluation import load_pipelines
 from main import set_global_seeds
 from psa_v2 import (
@@ -684,6 +691,8 @@ def run_figures_pipeline(
         raise ValueError(
             "prepare_data(use_v2=True, cluster_col='all') não retornou split, perfis e clusters completos."
         )
+
+    print(format_preparation_summary(prepared))
 
     experiment_context = build_experiment_context(prepared)
 

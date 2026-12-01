@@ -11,7 +11,10 @@ Pré-requisitos e entradas
 -------------------------
 - Catálogo PGA (padrão: ``config.RAW_EARTHQUAKES_PGA_PATH``) e diretório da
   publicação PSA v2 (padrão: ``config.DEFAULT_PSA_V2_DIR`` = ``publicacoes_psa/v0005``).
-- Os dados são preparados exclusivamente via ``data_preparation.prepare_data(use_v2=True, cluster_col="all")``:
+- Os dados são preparados exclusivamente via ``data_preparation.prepare_data(use_v2=True, cluster_col="all")``,
+  seguindo o protocolo estratificado por ``gcmt_mw`` em estações conhecidas
+  (``known_stations_mw_stratified_v2``, com ``seismic_id`` como identidade de
+  Evento/grupo; consulte o guia canônico em ``data_preparation.py``):
   - **Magnitude**: usa ``gcmt_mw`` como magnitude da análise, preservando
     ``magnitude`` e ``magnitude_type`` originais como metadados.
   - **Componentes**: utiliza os papéis ``V``, ``H1`` e ``H2`` vinculados via
@@ -58,7 +61,7 @@ from sklearn.preprocessing import MinMaxScaler
 from yellowbrick.cluster import KElbowVisualizer, SilhouetteVisualizer
 
 import config
-from data_preparation import prepare_data
+from data_preparation import format_preparation_summary, prepare_data
 
 _REPRESENTATION_TITLES: dict[str, str] = {
     "spectral_coefs": "Spectral Coefficients",
@@ -240,6 +243,7 @@ def run_cluster_analysis_flow(
         raise ValueError(
             "prepare_data(use_v2=True, cluster_col='all') não retornou perfis e suportes."
         )
+    print(format_preparation_summary(prepared))
 
     plot_metrics = metrics_plot_fn or plot_cluster_metrics
     plot_silhouette = silhouette_plot_fn or plot_silhouette_visualizers

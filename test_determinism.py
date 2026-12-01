@@ -32,7 +32,7 @@ Uso programático em testes controlados (sem alterar os insumos copiados):
     summary = run_determinism_tests(
         pga_path="path/to/earthquakes_pga.csv",
         psa_v2_dir="path/to/pub_v2",
-        prep_config={"test_event_count": 1, "lof_n_neighbors": 3, "k_values": {...}},
+        prep_config={"target_test_ratio": 0.2, "lof_n_neighbors": 3, "k_values": {...}},
         random_state=42,
     )
 
@@ -49,10 +49,11 @@ Saída esperada e tratamento de falhas
 Interpretação e limites metodológicos
 -------------------------------------
 - A aprovação confirma que a preparação v0005 (amostra elegível com
-  ``gcmt_mw``, split por ``seismic_id`` em estações conhecidas, histórico
-  pré-LOF, perfis espectrais na faixa nominal ``[0.1, 2.0]`` s e mapas
+  ``gcmt_mw``, split estratificado por ``gcmt_mw`` e ``seismic_id`` em estações
+  conhecidas ``known_stations_mw_stratified_v2``, histórico pré-LOF, perfis
+  espectrais na faixa nominal ``[0.1, 2.0]`` s e mapas
   ``station_key -> cluster_id``) é determinística para a mesma entrada,
-  configuração e semente.
+  configuração e semente. Consulte o guia canônico em ``data_preparation.py``.
 - **Revisões metodológicas ainda separadas**: este teste não valida a
   reprodutibilidade ou correção da validação interna por fold de tuning, não
   altera o pré-processamento interno da DNN e não demonstra generalização para
@@ -67,7 +68,7 @@ from typing import Any, Callable
 import pandas as pd
 
 import config
-from data_preparation import prepare_data
+from data_preparation import format_preparation_summary, prepare_data
 from main import set_global_seeds
 from psa_v2 import PreparedData
 
@@ -155,8 +156,10 @@ def run_determinism_tests(
 ) -> dict[str, Any]:
     """Executa ``prepare_data(use_v2=True, ...)`` duas vezes e exige equivalência exata.
 
-    Propaga ``AssertionError`` em qualquer divergência; não captura erros para
-    imprimir e continuar com sucesso.
+    Retorna ``{"status": "passed", "publication_version": ..., "protocol_id": ...,
+    "random_state": ..., "counts": ...}`` em caso de sucesso. Propaga
+    ``AssertionError`` em qualquer divergência; não captura erros para imprimir
+    e continuar com sucesso.
     """
     resolved_seed = config.RANDOM_STATE if random_state is None else random_state
     print("Iniciando verificação de determinismo da preparação v0005...")
@@ -180,16 +183,19 @@ def run_determinism_tests(
 
     print("-> Comparando resultados públicos (amostra, split, perfis, mapas e diagnósticos)...")
     _assert_prepared_equal(first, second)
+    print(format_preparation_summary(first))
 
     counts = first.diagnostics.get("counts", {})
     pub_version = first.diagnostics.get("publication_version")
+    protocol_id = first.split_info.get("protocol_id") if first.split_info else None
     print(
-        f"SUCESSO: preparação v2 ({pub_version}) 100% determinística "
+        f"SUCESSO: preparação v2 ({pub_version}, protocolo={protocol_id}) 100% determinística "
         f"para cluster_col={cluster_col!r} e random_state={resolved_seed}."
     )
     return {
         "status": "passed",
         "publication_version": pub_version,
+        "protocol_id": protocol_id,
         "random_state": resolved_seed,
         "counts": counts,
     }

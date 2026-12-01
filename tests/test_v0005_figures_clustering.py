@@ -17,25 +17,38 @@ def _make_cluster_analysis_fixture(
     *,
     test_spectra_scale: float = 1.0,
 ) -> tuple[Path, Path, dict[str, Any]]:
-    """Cria publicação v2 controlada onde EV3 é evento de teste e STA1..STA3 são conhecidas."""
+    """Cria publicação v2 controlada com 4 estratos e estações conhecidas."""
     periods = [0.05, 0.1, 0.5, 1.0, 2.0, 3.0]
     pga_rows = [
-        _make_pga_row("EV1/STA1_01", "EV1", "STA1", "STA1_01", pga=10.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.6),
-        _make_pga_row("EV1/STA2_01", "EV1", "STA2", "STA2_01", pga=11.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.6),
-        _make_pga_row("EV1/STA3_01", "EV1", "STA3", "STA3_01", pga=12.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.6),
-        _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", pga=13.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.7),
-        _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", pga=14.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.7),
-        _make_pga_row("EV2/STA3_01", "EV2", "STA3", "STA3_01", pga=14.5, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.7),
-        _make_pga_row("EV4/STA1_01", "EV4", "STA1", "STA1_01", pga=15.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
-        _make_pga_row("EV4/STA2_01", "EV4", "STA2", "STA2_01", pga=16.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
-        _make_pga_row("EV4/STA3_01", "EV4", "STA3", "STA3_01", pga=17.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
-        _make_pga_row("EV3/STA1_01", "EV3", "STA1", "STA1_01", pga=18.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=6.9),
-        _make_pga_row("EV3/STA2_01", "EV3", "STA2", "STA2_01", pga=19.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=6.9),
+        # Estrato 1: Mw <= 6.08 (EV2 é forçado ao treino por ser o único com STA3 no estrato)
+        _make_pga_row("EV1/STA1_01", "EV1", "STA1", "STA1_01", pga=10.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=5.8),
+        _make_pga_row("EV1/STA2_01", "EV1", "STA2", "STA2_01", pga=11.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=5.8),
+        _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", pga=13.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0),
+        _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", pga=14.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0),
+        _make_pga_row("EV2/STA3_01", "EV2", "STA3", "STA3_01", pga=14.5, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0),
+        # Estrato 2: 6.08 < Mw <= 6.5
+        _make_pga_row("EV3/STA1_01", "EV3", "STA1", "STA1_01", pga=15.0, magnitude=5.7, magnitude_type="Ms", gcmt_mw=6.3),
+        _make_pga_row("EV3/STA2_01", "EV3", "STA2", "STA2_01", pga=16.0, magnitude=5.7, magnitude_type="Ms", gcmt_mw=6.3),
+        _make_pga_row("EV4/STA1_01", "EV4", "STA1", "STA1_01", pga=17.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.5),
+        _make_pga_row("EV4/STA2_01", "EV4", "STA2", "STA2_01", pga=18.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.5),
+        _make_pga_row("EV4/STA3_01", "EV4", "STA3", "STA3_01", pga=19.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.5),
+        # Estrato 3: 6.5 < Mw <= 7.2
+        _make_pga_row("EV5/STA1_01", "EV5", "STA1", "STA1_01", pga=20.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
+        _make_pga_row("EV5/STA2_01", "EV5", "STA2", "STA2_01", pga=21.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
+        _make_pga_row("EV5/STA3_01", "EV5", "STA3", "STA3_01", pga=22.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8),
+        _make_pga_row("EV6/STA1_01", "EV6", "STA1", "STA1_01", pga=23.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.1),
+        _make_pga_row("EV6/STA2_01", "EV6", "STA2", "STA2_01", pga=24.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.1),
+        # Estrato 4: Mw > 7.2
+        _make_pga_row("EV7/STA1_01", "EV7", "STA1", "STA1_01", pga=25.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.5),
+        _make_pga_row("EV7/STA2_01", "EV7", "STA2", "STA2_01", pga=26.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.5),
+        _make_pga_row("EV7/STA3_01", "EV7", "STA3", "STA3_01", pga=27.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.5),
+        _make_pga_row("EV8/STA1_01", "EV8", "STA1", "STA1_01", pga=28.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.8),
+        _make_pga_row("EV8/STA2_01", "EV8", "STA2", "STA2_01", pga=29.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.8),
     ]
     spectra: dict[str, list[float]] = {}
     for r in pga_rows:
         rid = r["record_id"]
-        scale = test_spectra_scale if r["seismic_id"] == "EV3" else 1.0
+        scale = test_spectra_scale if r["seismic_id"] in {"EV1", "EV3", "EV6", "EV8"} else 1.0
         if r["station_key"] == "STA1":
             spectra[f"{rid}::V"] = [0.5 * scale, 1.0 * scale, 2.0 * scale, 4.0 * scale, 8.0 * scale, 9.0 * scale]
             spectra[f"{rid}::H1"] = [1.0 * scale, 2.0 * scale, 4.0 * scale, 8.0 * scale, 16.0 * scale, 18.0 * scale]
@@ -56,7 +69,6 @@ def _make_cluster_analysis_fixture(
         spectra_by_series=spectra,
     )
     cfg = {
-        "test_event_count": 1,
         "target_test_ratio": 0.2,
         "lof_n_neighbors": 3,
         "k_values": {
@@ -71,9 +83,11 @@ def _make_cluster_analysis_fixture(
 
 def test_cluster_analysis_seam1_uses_training_profiles_and_preserves_config(
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ):
     """Seam 1: run_cluster_analysis_flow usa prepare_data(use_v2=True), perfis de treino e preserva OPTIMAL_K_VALUES."""
     import config
+    from data_preparation import prepare_data
     import run_cluster_analysis as rca
 
     pga_path_a, psa_dir_a, cfg = _make_cluster_analysis_fixture(
@@ -120,6 +134,22 @@ def test_cluster_analysis_seam1_uses_training_profiles_and_preserves_config(
         silhouette_plot_fn=noop_silhouette,
     )
 
+    expected_prepared = prepare_data(
+        cluster_col="all",
+        pga_path=pga_path_a,
+        psa_v2_dir=psa_dir_a,
+        random_state=42,
+        use_v2=True,
+        prep_config=cfg,
+    )
+    assert res_a["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert (
+        res_a["prepared"].train_pre_lof_df["record_id"].tolist()
+        == expected_prepared.train_pre_lof_df["record_id"].tolist()
+    )
+    stdout = capsys.readouterr().out
+    assert "known_stations_mw_stratified_v2" in stdout
+
     assert dict(config.OPTIMAL_K_VALUES) == configured_before
     assert res_a["configured_k_values"] == dict(config.OPTIMAL_K_VALUES)
     assert len(observed_a) == 4
@@ -134,20 +164,33 @@ def _make_figures_fixture(
     *,
     test_spectra_scale: float = 1.0,
 ) -> tuple[Path, Path, dict[str, Any]]:
-    """Cria publicação v2 controlada com estações CALE/ACAD/STA3, horizontais oblíquas e coordenadas distintas."""
+    """Cria publicação v2 controlada com 4 estratos, CALE/ACAD/STA3, horizontais oblíquas e coordenadas distintas."""
     periods = [0.05, 0.1, 0.5, 1.0, 2.0, 3.0]
     pga_rows = [
-        {**_make_pga_row("EV1/CALE_01", "EV1", "CALE", "CALE_01", pga=10.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.6), "latitude": 17.1, "longitude": -101.1, "station_latitude": 18.1, "station_longitude": -99.1},
-        {**_make_pga_row("EV1/ACAD_01", "EV1", "ACAD", "ACAD_01", pga=11.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.6), "latitude": 17.1, "longitude": -101.1, "station_latitude": 16.8, "station_longitude": -99.9},
-        {**_make_pga_row("EV1/STA3_01", "EV1", "STA3", "STA3_01", pga=12.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.6), "latitude": 17.1, "longitude": -101.1, "station_latitude": 19.0, "station_longitude": -98.2},
-        {**_make_pga_row("EV2/CALE_01", "EV2", "CALE", "CALE_01", pga=13.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.7), "latitude": 17.2, "longitude": -101.2, "station_latitude": 18.1, "station_longitude": -99.1},
-        {**_make_pga_row("EV2/ACAD_01", "EV2", "ACAD", "ACAD_01", pga=14.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.7), "latitude": 17.2, "longitude": -101.2, "station_latitude": 16.8, "station_longitude": -99.9},
-        {**_make_pga_row("EV2/STA3_01", "EV2", "STA3", "STA3_01", pga=14.5, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.7), "latitude": 17.2, "longitude": -101.2, "station_latitude": 19.0, "station_longitude": -98.2},
-        {**_make_pga_row("EV4/CALE_01", "EV4", "CALE", "CALE_01", pga=15.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8), "latitude": 17.4, "longitude": -101.4, "station_latitude": 18.1, "station_longitude": -99.1},
-        {**_make_pga_row("EV4/ACAD_01", "EV4", "ACAD", "ACAD_01", pga=16.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8), "latitude": 17.4, "longitude": -101.4, "station_latitude": 16.8, "station_longitude": -99.9},
-        {**_make_pga_row("EV4/STA3_01", "EV4", "STA3", "STA3_01", pga=17.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8), "latitude": 17.4, "longitude": -101.4, "station_latitude": 19.0, "station_longitude": -98.2},
-        {**_make_pga_row("EV3/CALE_01", "EV3", "CALE", "CALE_01", pga=18.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=6.9), "latitude": 17.3, "longitude": -101.3, "station_latitude": 18.1, "station_longitude": -99.1},
-        {**_make_pga_row("EV3/ACAD_01", "EV3", "ACAD", "ACAD_01", pga=19.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=6.9), "latitude": 17.3, "longitude": -101.3, "station_latitude": 16.8, "station_longitude": -99.9},
+        # Estrato 1: Mw <= 6.08
+        {**_make_pga_row("EV1/CALE_01", "EV1", "CALE", "CALE_01", pga=10.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=5.8), "latitude": 17.1, "longitude": -101.1, "station_latitude": 18.1, "station_longitude": -99.1},
+        {**_make_pga_row("EV1/ACAD_01", "EV1", "ACAD", "ACAD_01", pga=11.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=5.8), "latitude": 17.1, "longitude": -101.1, "station_latitude": 16.8, "station_longitude": -99.9},
+        {**_make_pga_row("EV2/CALE_01", "EV2", "CALE", "CALE_01", pga=13.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0), "latitude": 17.2, "longitude": -101.2, "station_latitude": 18.1, "station_longitude": -99.1},
+        {**_make_pga_row("EV2/ACAD_01", "EV2", "ACAD", "ACAD_01", pga=14.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0), "latitude": 17.2, "longitude": -101.2, "station_latitude": 16.8, "station_longitude": -99.9},
+        {**_make_pga_row("EV2/STA3_01", "EV2", "STA3", "STA3_01", pga=14.5, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0), "latitude": 17.2, "longitude": -101.2, "station_latitude": 19.0, "station_longitude": -98.2},
+        # Estrato 2: 6.08 < Mw <= 6.5
+        {**_make_pga_row("EV3/CALE_01", "EV3", "CALE", "CALE_01", pga=15.0, magnitude=5.7, magnitude_type="Ms", gcmt_mw=6.3), "latitude": 17.3, "longitude": -101.3, "station_latitude": 18.1, "station_longitude": -99.1},
+        {**_make_pga_row("EV3/ACAD_01", "EV3", "ACAD", "ACAD_01", pga=16.0, magnitude=5.7, magnitude_type="Ms", gcmt_mw=6.3), "latitude": 17.3, "longitude": -101.3, "station_latitude": 16.8, "station_longitude": -99.9},
+        {**_make_pga_row("EV4/CALE_01", "EV4", "CALE", "CALE_01", pga=17.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.5), "latitude": 17.4, "longitude": -101.4, "station_latitude": 18.1, "station_longitude": -99.1},
+        {**_make_pga_row("EV4/ACAD_01", "EV4", "ACAD", "ACAD_01", pga=18.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.5), "latitude": 17.4, "longitude": -101.4, "station_latitude": 16.8, "station_longitude": -99.9},
+        {**_make_pga_row("EV4/STA3_01", "EV4", "STA3", "STA3_01", pga=19.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.5), "latitude": 17.4, "longitude": -101.4, "station_latitude": 19.0, "station_longitude": -98.2},
+        # Estrato 3: 6.5 < Mw <= 7.2
+        {**_make_pga_row("EV5/CALE_01", "EV5", "CALE", "CALE_01", pga=20.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8), "latitude": 17.5, "longitude": -101.5, "station_latitude": 18.1, "station_longitude": -99.1},
+        {**_make_pga_row("EV5/ACAD_01", "EV5", "ACAD", "ACAD_01", pga=21.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8), "latitude": 17.5, "longitude": -101.5, "station_latitude": 16.8, "station_longitude": -99.9},
+        {**_make_pga_row("EV5/STA3_01", "EV5", "STA3", "STA3_01", pga=22.0, magnitude=5.8, magnitude_type="Ms", gcmt_mw=6.8), "latitude": 17.5, "longitude": -101.5, "station_latitude": 19.0, "station_longitude": -98.2},
+        {**_make_pga_row("EV6/CALE_01", "EV6", "CALE", "CALE_01", pga=23.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.1), "latitude": 17.6, "longitude": -101.6, "station_latitude": 18.1, "station_longitude": -99.1},
+        {**_make_pga_row("EV6/ACAD_01", "EV6", "ACAD", "ACAD_01", pga=24.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.1), "latitude": 17.6, "longitude": -101.6, "station_latitude": 16.8, "station_longitude": -99.9},
+        # Estrato 4: Mw > 7.2
+        {**_make_pga_row("EV7/CALE_01", "EV7", "CALE", "CALE_01", pga=25.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.5), "latitude": 17.7, "longitude": -101.7, "station_latitude": 18.1, "station_longitude": -99.1},
+        {**_make_pga_row("EV7/ACAD_01", "EV7", "ACAD", "ACAD_01", pga=26.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.5), "latitude": 17.7, "longitude": -101.7, "station_latitude": 16.8, "station_longitude": -99.9},
+        {**_make_pga_row("EV7/STA3_01", "EV7", "STA3", "STA3_01", pga=27.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.5), "latitude": 17.7, "longitude": -101.7, "station_latitude": 19.0, "station_longitude": -98.2},
+        {**_make_pga_row("EV8/CALE_01", "EV8", "CALE", "CALE_01", pga=28.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.8), "latitude": 17.8, "longitude": -101.8, "station_latitude": 18.1, "station_longitude": -99.1},
+        {**_make_pga_row("EV8/ACAD_01", "EV8", "ACAD", "ACAD_01", pga=29.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.8), "latitude": 17.8, "longitude": -101.8, "station_latitude": 16.8, "station_longitude": -99.9},
     ]
     # Simula sensores horizontais oblíquos em CALE
     for r in pga_rows:
@@ -157,7 +200,7 @@ def _make_figures_fixture(
     spectra: dict[str, list[float]] = {}
     for r in pga_rows:
         rid = r["record_id"]
-        scale = test_spectra_scale if r["seismic_id"] == "EV3" else 1.0
+        scale = test_spectra_scale if r["seismic_id"] in {"EV1", "EV3", "EV6", "EV8"} else 1.0
         if r["station_key"] == "CALE":
             spectra[f"{rid}::V"] = [0.5 * scale, 1.0 * scale, 2.0 * scale, 4.0 * scale, 8.0 * scale, 9.0 * scale]
             spectra[f"{rid}::H1"] = [1.0 * scale, 2.0 * scale, 4.0 * scale, 8.0 * scale, 16.0 * scale, 18.0 * scale]
@@ -178,7 +221,6 @@ def _make_figures_fixture(
         spectra_by_series=spectra,
     )
     cfg = {
-        "test_event_count": 1,
         "target_test_ratio": 0.2,
         "lof_n_neighbors": 3,
         "k_values": {
@@ -198,8 +240,10 @@ class _StubWorldGDF:
 
 def test_figures_seam2_passes_v2_data_series_coordinates_magnitude_and_profiles(
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ):
     """Seam 2: run_figures_pipeline passa dados v2, gcmt_mw, latitude/longitude, séries V/H1/H2 e perfis de treino."""
+    from data_preparation import prepare_data
     import generate_figures as gf
 
     pga_path_a, psa_dir_a, cfg = _make_figures_fixture(
@@ -239,7 +283,7 @@ def test_figures_seam2_passes_v2_data_series_coordinates_magnitude_and_profiles(
         def on_regionalization(df_full: pd.DataFrame, df_test: pd.DataFrame, pipelines: dict, world: Any, **kwargs) -> None:
             captured["reg_df_full"] = df_full.copy()
 
-        gf.run_figures_pipeline(
+        pipeline_result = gf.run_figures_pipeline(
             pga_path=pga_path,
             psa_v2_dir=psa_dir,
             prep_config=cfg,
@@ -257,9 +301,27 @@ def test_figures_seam2_passes_v2_data_series_coordinates_magnitude_and_profiles(
                 "regionalization": on_regionalization,
             },
         )
+        captured["prepared"] = pipeline_result["prepared"]
         return captured
 
     cap_a = run_with_capture(pga_path_a, psa_dir_a, tmp_path / "out_a")
+    stdout = capsys.readouterr().out
+    assert "known_stations_mw_stratified_v2" in stdout
+
+    expected_prepared = prepare_data(
+        cluster_col="all",
+        pga_path=pga_path_a,
+        psa_v2_dir=psa_dir_a,
+        random_state=42,
+        use_v2=True,
+        prep_config=cfg,
+    )
+    assert cap_a["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert (
+        cap_a["prepared"].train_pre_lof_df["record_id"].tolist()
+        == expected_prepared.train_pre_lof_df["record_id"].tolist()
+    )
+
     cap_b = run_with_capture(pga_path_b, psa_dir_b, tmp_path / "out_b")
 
     df_eda = cap_a["eda_df"]
