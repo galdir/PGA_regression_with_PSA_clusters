@@ -22,6 +22,7 @@ import config
 from known_station_split import (
     MAGNITUDE_STRATA,
     SPLIT_PROTOCOL_ID,
+    SPLIT_PROTOCOL_VERSION,
     assign_magnitude_stratum,
     split_events_known_stations,
 )
@@ -41,7 +42,7 @@ SUPPORTED_INVALID_REASON_CODES = frozenset({"temporal_resolution", "tail_sensiti
 V2_PERIOD_RANGE: tuple[float, float] = (0.1, 2.0)
 V2_HV_EPSILON = 1e-9
 V2_KMEANS_N_INIT = 10
-EXPERIMENT_CONTEXT_SCHEMA_VERSION = "psa_v2_experiment_context_v1"
+EXPERIMENT_CONTEXT_SCHEMA_VERSION = "psa_v2_experiment_context_v2"
 EXPERIMENT_CONTEXT_FILENAME = "experiment_context.json"
 
 CLUSTER_COL_TO_REP: dict[str, str] = {
@@ -1379,6 +1380,116 @@ def _compute_context_hash(
     return hashlib.sha256(raw).hexdigest()
 
 
+def _reject_removed_test_event_count(
+    config_payload: dict[str, Any] | None,
+    split_payload: dict[str, Any] | None,
+) -> None:
+    """Rejeita a chave legada ``test_event_count`` antes ou depois do hash."""
+    if isinstance(config_payload, dict) and "test_event_count" in config_payload:
+        raise ValueError(
+            "Configuração incompatível: 'test_event_count' foi removido do protocolo "
+            f"estratificado '{SPLIT_PROTOCOL_ID}' e não é permitido no contexto."
+        )
+    if isinstance(split_payload, dict) and (
+        "test_event_count" in split_payload
+        or (
+            isinstance(split_payload.get("split_info"), dict)
+            and "test_event_count" in split_payload["split_info"]
+        )
+    ):
+        raise ValueError(
+            "Metadados de split incompatíveis: 'test_event_count' foi removido do "
+            f"protocolo estratificado '{SPLIT_PROTOCOL_ID}'."
+        )
+
+
+def _validate_split_protocol_payload(
+    split_payload: dict[str, Any],
+    config_payload: dict[str, Any],
+) -> None:
+    """Valida que configuração e metadados do split pertencem ao protocolo estratificado v2."""
+    _reject_removed_test_event_count(config_payload, split_payload)
+    if not isinstance(split_payload, dict):
+        raise ValueError("Campo 'split' do contexto de experimento deve ser um objeto.")
+
+    required_split_keys = {
+        "train_pre_lof_record_ids",
+        "train_post_lof_record_ids",
+        "lof_removed_record_ids",
+        "test_record_ids",
+        "train_event_ids",
+        "test_event_ids",
+        "train_stations",
+        "test_stations",
+        "counts",
+        "split_info",
+    }
+    missing_split = sorted(required_split_keys - set(split_payload.keys()))
+    if missing_split:
+        raise ValueError(
+            f"Contexto de experimento incompatível; campos ausentes em 'split': {missing_split}."
+        )
+
+    counts = split_payload.get("counts")
+    if not isinstance(counts, dict) or "train_post_lof_by_stratum" not in counts:
+        raise ValueError(
+            "Contexto de experimento incompatível; 'split.counts' deve preservar "
+            "'train_post_lof_by_stratum' separadamente dos denominadores pré-LOF."
+        )
+
+    split_info = split_payload.get("split_info")
+    if not isinstance(split_info, dict):
+        raise ValueError("Campo 'split.split_info' do contexto deve ser um objeto.")
+    if "test_event_count" in split_info:
+        raise ValueError(
+            "Metadados de split incompatíveis: 'test_event_count' foi removido do "
+            f"protocolo estratificado '{SPLIT_PROTOCOL_ID}'."
+        )
+    if (
+        split_info.get("protocol_id") != SPLIT_PROTOCOL_ID
+        or split_info.get("protocol_version") != SPLIT_PROTOCOL_VERSION
+    ):
+        raise ValueError(
+            "Protocolo de split incompatível no contexto: "
+            f"protocol_id={split_info.get('protocol_id')!r}, "
+            f"protocol_version={split_info.get('protocol_version')!r} "
+            f"(esperado {SPLIT_PROTOCOL_ID!r} v{SPLIT_PROTOCOL_VERSION})."
+        )
+
+    required_info_keys = {
+        "protocol_id",
+        "protocol_version",
+        "strata_definitions",
+        "criteria_hierarchy",
+        "tie_breaker_policy",
+        "numerical_controls",
+        "target_test_ratio",
+        "target_test_ratio_rational",
+        "random_state",
+        "objective_vector",
+        "objective_vector_rational",
+        "optimization_evidence",
+        "strata",
+        "invariants",
+    }
+    missing_info = sorted(required_info_keys - set(split_info.keys()))
+    if missing_info:
+        raise ValueError(
+            "Contexto de experimento incompleto para o protocolo estratificado; "
+            f"campos ausentes em 'split.split_info': {missing_info}."
+        )
+
+
+def _validate_context_compatibility(context: ExperimentContext) -> None:
+    """Garante que um ``ExperimentContext`` em memória pertence ao protocolo v2 vigente."""
+    if context.schema_version != EXPERIMENT_CONTEXT_SCHEMA_VERSION:
+        raise ValueError(
+            f"Versão de esquema incompatível no contexto: {context.schema_version!r} "
+            f"(esperado {EXPERIMENT_CONTEXT_SCHEMA_VERSION!r})."
+        )
+    _validate_split_protocol_payload(context.split, context.config)
+
+
 def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
     """Constrói ``ExperimentContext`` a partir de um ``PreparedData`` com split e clusters."""
     if (
@@ -1444,6 +1555,7 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         }
 
     config_payload = dict(prepared.diagnostics.get("config", {}))
+    _validate_split_protocol_payload(split_payload, config_payload)
     input_hashes = {
         str(k): str(v) for k, v in prepared.diagnostics["input_hashes"].items()
     }
@@ -1564,7 +1676,10 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     if payload.get("schema_version") != EXPERIMENT_CONTEXT_SCHEMA_VERSION:
         raise ValueError(
-            f"Versão de esquema incompatível no contexto: {payload.get('schema_version')!r}."
+            f"Versão de esquema incompatível no contexto: {payload.get('schema_version')!r} "
+            f"(esperado {EXPERIMENT_CONTEXT_SCHEMA_VERSION!r} para o protocolo "
+            f"'{SPLIT_PROTOCOL_ID}'). Contextos anteriores não são migrados "
+            "silenciosamente; gere um novo contexto com prepare_data(use_v2=True)."
         )
 
     required_keys = {
@@ -1584,6 +1699,11 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         raise ValueError(
             f"Contexto de experimento incompleto; campos ausentes: {missing_keys}."
         )
+
+    config_payload = dict(payload["config"])
+    split_payload = dict(payload["split"])
+    # Falha antes da checagem de context_hash para diagnosticar chave legada explicitamente.
+    _reject_removed_test_event_count(config_payload, split_payload)
 
     support_counts = _read_period_matrix_csv(
         base_dir / "support_counts.csv", is_int=True
@@ -1626,6 +1746,8 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
             "Integridade do contexto de experimento violada: context_hash divergente."
         )
 
+    _validate_split_protocol_payload(split_payload, config_payload)
+
     return ExperimentContext(
         schema_version=str(payload["schema_version"]),
         context_hash=str(payload["context_hash"]),
@@ -1653,6 +1775,7 @@ def trace_contributing_records(
     restringe a busca a ``train_pre_lof_record_ids`` (sem incluir teste) e aplica
     a máscara esparsa publicada para retornar ``{station_key: {period_s: [record_id, ...]}}``.
     """
+    _validate_context_compatibility(context)
     if psa_bundle.version != context.publication_version:
         raise ValueError(
             f"Publicação PSA incompatível: contexto espera '{context.publication_version}', "
@@ -1737,6 +1860,7 @@ def assign_clusters_from_context(
     ``station_key`` ausente do mapa levanta ``ValueError`` sem adaptar o mapa
     com dados do novo Evento.
     """
+    _validate_context_compatibility(context)
     if "station_key" not in df.columns:
         raise ValueError("DataFrame de entrada exige a coluna 'station_key'.")
     requested_reps = _resolve_requested_representations(cluster_col, {})
@@ -1756,7 +1880,89 @@ def assign_clusters_from_context(
     return out
 
 
-MODEL_BINDING_SCHEMA_VERSION = "psa_v2_model_binding_v1"
+MODEL_BINDING_SCHEMA_VERSION = "psa_v2_model_binding_v2"
+
+
+def _build_split_protocol_binding(context: ExperimentContext) -> dict[str, Any]:
+    split_info = context.split["split_info"]
+    return {
+        "protocol_id": str(split_info["protocol_id"]),
+        "protocol_version": str(split_info["protocol_version"]),
+        "target_test_ratio_rational": dict(split_info["target_test_ratio_rational"]),
+        "random_state": int(split_info["random_state"]),
+        "strata_ids": [str(s["stratum_id"]) for s in split_info["strata_definitions"]],
+        "criteria_hierarchy": list(split_info["criteria_hierarchy"]),
+    }
+
+
+def validate_binding_structure(
+    binding: dict[str, Any],
+    *,
+    source_name: str = "vínculo de modelo",
+) -> None:
+    """Valida estrutura e versão de contrato de um vínculo ``.meta.json``.
+
+    Parâmetros
+    ----------
+    binding:
+        Dicionário carregado do arquivo de vínculo ``.meta.json``.
+    source_name:
+        Rótulo de origem exibido nas mensagens de diagnóstico.
+
+    Exceções
+    --------
+    ValueError
+        Levantada quando o vínculo não é um objeto JSON, usa versão de contrato
+        incompatível (ex.: ``psa_v2_model_binding_v1``), contém a chave removida
+        ``test_event_count`` ou omite campos obrigatórios do protocolo de split.
+    """
+    if not isinstance(binding, dict):
+        raise ValueError(f"Vínculo inválido em '{source_name}': esperado objeto JSON.")
+    if "test_event_count" in binding or (
+        isinstance(binding.get("split_protocol"), dict)
+        and "test_event_count" in binding["split_protocol"]
+    ):
+        raise ValueError(
+            f"Vínculo incompatível em '{source_name}': 'test_event_count' foi "
+            f"removido do protocolo estratificado '{SPLIT_PROTOCOL_ID}'."
+        )
+    if binding.get("binding_schema_version") != MODEL_BINDING_SCHEMA_VERSION:
+        raise ValueError(
+            f"Versão de vínculo incompatível em '{source_name}': "
+            f"{binding.get('binding_schema_version')!r} (esperado "
+            f"{MODEL_BINDING_SCHEMA_VERSION!r} para o protocolo '{SPLIT_PROTOCOL_ID}'). "
+            "Modelos de protocolos anteriores não são compatíveis; re-treine com prepare_data(use_v2=True)."
+        )
+
+    required_fields = {
+        "binding_schema_version",
+        "context_schema_version",
+        "context_hash",
+        "publication_version",
+        "analysis_magnitude_column",
+        "split_protocol",
+        "input_hashes",
+    }
+    missing = sorted(required_fields - set(binding.keys()))
+    if missing:
+        raise ValueError(
+            f"Vínculo de modelo inválido ou legado em '{source_name}' "
+            f"(campos ausentes: {missing}). Re-treine com prepare_data(use_v2=True)."
+        )
+
+    proto = binding.get("split_protocol")
+    required_proto = {
+        "protocol_id",
+        "protocol_version",
+        "target_test_ratio_rational",
+        "random_state",
+        "strata_ids",
+        "criteria_hierarchy",
+    }
+    if not isinstance(proto, dict) or not required_proto.issubset(proto.keys()):
+        raise ValueError(
+            f"Metadados do protocolo de split ausentes ou inválidos em '{source_name}'."
+        )
 
 
 def build_model_binding(
@@ -1770,6 +1976,7 @@ def build_model_binding(
     levanta ``ValueError`` se ``cluster_col`` for desconhecida ou se sua
     representação não estiver presente em ``context.representations``.
     """
+    _validate_context_compatibility(context)
     resolved_col = None if cluster_col in (None, "none") else str(cluster_col)
     rep: str | None = None
     rep_meta: dict[str, Any] | None = None
@@ -1797,6 +2004,7 @@ def build_model_binding(
         "context_hash": context.context_hash,
         "publication_version": context.publication_version,
         "analysis_magnitude_column": context.analysis_magnitude_column,
+        "split_protocol": _build_split_protocol_binding(context),
         "input_hashes": dict(context.input_hashes),
         "cluster_column": resolved_col,
         "representation_binding": rep_meta,
@@ -1812,27 +2020,51 @@ def validate_model_binding(
     """Valida se o vínculo de um modelo é compatível com ``context``.
 
     Levanta ``ValueError`` identificando o motivo da incompatibilidade (esquema,
-    publicação, magnitude de análise, hashes de entrada, ``context_hash``,
-    representação ou ``K``/semente).
+    protocolo de split, publicação, magnitude de análise, hashes de entrada,
+    ``context_hash``, representação ou ``K``/semente).
     """
-    required_fields = {
-        "binding_schema_version",
-        "context_hash",
-        "publication_version",
-        "analysis_magnitude_column",
-        "input_hashes",
-    }
-    missing = sorted(required_fields - set(binding.keys()))
-    if missing:
+    _validate_context_compatibility(context)
+    validate_binding_structure(binding)
+
+    if binding.get("context_schema_version") != context.schema_version:
         raise ValueError(
-            "Vínculo de modelo inválido ou legado (campos ausentes: "
-            f"{missing}). Re-treine o modelo com a preparação v0005."
+            "Versão de esquema do contexto incompatível entre modelo "
+            f"({binding.get('context_schema_version')!r}) e contexto "
+            f"({context.schema_version!r})."
         )
 
-    if binding.get("binding_schema_version") != MODEL_BINDING_SCHEMA_VERSION:
+    expected_proto = _build_split_protocol_binding(context)
+    actual_proto = binding["split_protocol"]
+    if (
+        actual_proto.get("protocol_id") != expected_proto["protocol_id"]
+        or actual_proto.get("protocol_version") != expected_proto["protocol_version"]
+    ):
         raise ValueError(
-            f"Versão de vínculo incompatível: {binding.get('binding_schema_version')!r}."
+            "Protocolo de split incompatível entre modelo "
+            f"({actual_proto.get('protocol_id')!r} v{actual_proto.get('protocol_version')}) "
+            f"e contexto ({expected_proto['protocol_id']!r} v{expected_proto['protocol_version']})."
         )
+    if actual_proto.get("target_test_ratio_rational") != expected_proto["target_test_ratio_rational"]:
+        raise ValueError(
+            "Alvo racional (target_test_ratio_rational) incompatível entre modelo "
+            f"({actual_proto.get('target_test_ratio_rational')!r}) e contexto "
+            f"({expected_proto['target_test_ratio_rational']!r})."
+        )
+    if int(actual_proto.get("random_state", -1)) != expected_proto["random_state"]:
+        raise ValueError(
+            "Semente (random_state) do protocolo incompatível entre modelo "
+            f"({actual_proto.get('random_state')!r}) e contexto "
+            f"({expected_proto['random_state']!r})."
+        )
+    if (
+        actual_proto.get("strata_ids") != expected_proto["strata_ids"]
+        or actual_proto.get("criteria_hierarchy") != expected_proto["criteria_hierarchy"]
+    ):
+        raise ValueError(
+            "Definição de estratos ou hierarquia de critérios incompatível entre "
+            "modelo e contexto atual."
+        )
+
     if binding.get("publication_version") != context.publication_version:
         raise ValueError(
             f"Publicação incompatível entre modelo ({binding.get('publication_version')!r}) "

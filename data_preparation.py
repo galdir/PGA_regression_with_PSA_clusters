@@ -118,18 +118,27 @@ Política de contrato, limites e falhas
 - Indisponibilidade de ``scipy.optimize.milp``, falha operacional do solver ou
   ausência de comprovação do ótimo global levantam ``RuntimeError``.
 - **Persistência, rastreabilidade e vínculo de modelos**:
-  ``save_experiment_context`` grava ``experiment_context.json`` (``context_hash``,
-  publicação, ``gcmt_mw``, hashes dos 7 insumos, configuração, grade, política de
-  histórico, split pré/pós-LOF e metadados por representação com ``K`` e semente),
+  ``save_experiment_context`` grava ``experiment_context.json`` (esquema
+  ``psa_v2_experiment_context_v2``, ``context_hash``, publicação, ``gcmt_mw``,
+  hashes dos 7 insumos, configuração sem ``test_event_count``, grade, política de
+  histórico, split pré/pós-LOF com protocolo ``known_stations_mw_stratified_v2``,
+  estratos com limites e fechamento, alvo racional normalizado, semente,
+  hierarquia, política de desempate, controles numéricos, seis objetivos,
+  evidências de certificação e metadados por representação com ``K`` e semente),
   ``support_counts.csv`` e ``profile_<representacao>.csv``. ``load_experiment_context``
-  verifica integridade por ``context_hash``; ``trace_contributing_records`` valida
-  os hashes do ``PsaV2Bundle`` e rastreia ``record_id`` contribuintes apenas do
-  treino pré-LOF. ``assign_clusters_from_context`` atribui rótulos a estações
-  conhecidas sem exigir PSA e falha com ``ValueError`` para estação desconhecida.
+  verifica integridade por ``context_hash`` e rejeita contextos anteriores
+  (``psa_v2_experiment_context_v1``), ``test_event_count`` ou metadados
+  adulterados com ``ValueError``, sem migração silenciosa.
+  ``trace_contributing_records`` valida os hashes do ``PsaV2Bundle`` e rastreia
+  ``record_id`` contribuintes apenas do treino pré-LOF.
+  ``assign_clusters_from_context`` atribui rótulos a estações conhecidas sem
+  exigir PSA e falha com ``ValueError`` para estação desconhecida.
   ``save_pipelines`` / ``load_pipelines`` (``evaluation.py``) vinculam modelos via
-  ``.meta.json`` e rejeitam artefatos incompatíveis ou produtos históricos sem
-  vínculo (como os artefatos legados em ``paper_1_results_revised/``) com
-  orientação explícita.
+  ``.meta.json`` (esquema ``psa_v2_model_binding_v2`` com identidade e
+  parâmetros do protocolo de split) e rejeitam artefatos de protocolos
+  anteriores (``psa_v2_model_binding_v1``), vínculos incompatíveis ou produtos
+  históricos sem vínculo (como os artefatos legados em
+  ``paper_1_results_revised/``) com orientação explícita.
 """
 
 from __future__ import annotations

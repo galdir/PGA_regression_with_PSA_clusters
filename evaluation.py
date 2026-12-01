@@ -11,7 +11,12 @@ from sklearn.metrics import r2_score, root_mean_squared_error
 from tensorflow.keras.models import load_model
 
 import config
-from psa_v2 import ExperimentContext, build_model_binding, validate_model_binding
+from psa_v2 import (
+    ExperimentContext,
+    build_model_binding,
+    validate_binding_structure,
+    validate_model_binding,
+)
 
 def model_experiment(train_set: pd.DataFrame, test_set: pd.DataFrame, pipeline, experiments_dict: dict, experiment_name: str, target_col: str = 'peak_ground_acceleration', confidence: float = 0.95):
     """
@@ -150,19 +155,7 @@ def load_pipelines(
                         "para inspeção histórica."
                     )
                 binding = json.loads(meta_path.read_text(encoding="utf-8"))
-                required_fields = {
-                    "binding_schema_version",
-                    "context_hash",
-                    "publication_version",
-                    "analysis_magnitude_column",
-                    "input_hashes",
-                }
-                missing_fields = sorted(required_fields - set(binding.keys()))
-                if missing_fields:
-                    raise ValueError(
-                        f"Vínculo de modelo inválido ou legado em '{meta_path.name}' "
-                        f"(campos ausentes: {missing_fields}). Re-treine com prepare_data(use_v2=True)."
-                    )
+                validate_binding_structure(binding, source_name=meta_path.name)
                 if experiment_context is not None:
                     expected_col = _infer_cluster_col_from_pipeline_name(pipeline_name)
                     validate_model_binding(
