@@ -48,6 +48,10 @@ _Avoid_: magnitude original corrigida, conversão automática de escala
 Magnitude de momento GCMT confirmada usada para representar o tamanho de um Evento na análise preditiva. Sua disponibilidade é distinta da existência de uma Magnitude original na fonte local.
 _Avoid_: mistura de escalas, magnitude original presumida como Mw
 
+**Estrato de magnitude**:
+Grupo de Eventos cuja Magnitude da análise pertence a uma mesma faixa, junto com seus Registros de acelerograma.
+_Avoid_: cluster de magnitude
+
 **Perfil espectral de estação**:
 Representação de uma estação por médias de suas Séries PSA em uma faixa de períodos, separadas ou combinadas por Papel do componente. É distinto do espectro de um único Registro de acelerograma.
 _Avoid_: espectro de Evento, classificação geotécnica
