@@ -73,13 +73,22 @@ Saída e efeitos observáveis
   ``prep_config={"run_clusters": True}`` é solicitado, expõe também
   ``profiles``, ``support_counts``, ``cluster_maps`` e
   ``diagnostics["clustering"]``.
-- O split agrupa Eventos indivisíveis por ``seismic_id``, fixa por padrão
-  ``test_event_count=13`` (configurável via ``prep_config``), minimiza o desvio
-  absoluto para ``target_test_ratio=0.2``, garante estações do teste contidas
-  nas estações do treino pré-LOF e desempata deterministicamente com
-  ``numpy.random.PCG64(random_state)`` (padrão ``42``) por preferência sucessiva
-  por treino na ordem permutada. O LOF atua apenas sobre ``train_df``, sem
-  refazer o split nem alterar ``train_pre_lof_df`` ou ``test_df``.
+- O split agrupa Eventos indivisíveis por ``seismic_id`` e estratifica a
+  população elegível pré-LOF pela Magnitude da análise (``gcmt_mw``) em quatro
+  Estratos fixos: ``<= 6,08``, ``(6,08, 6,5]``, ``(6,5, 7,2]`` e ``> 7,2``.
+  Exige ao menos um Evento por estrato em cada partição e estações do teste
+  contidas nas estações do treino pré-LOF. Minimiza em ordem lexicográfica seis
+  critérios de desvio absoluto para ``target_test_ratio`` (racional decimal
+  canônico, padrão ``0,2`` = ``1/5``): maior desvio, soma dos desvios e desvio
+  total de Registros por/entre estratos, seguidos dos três equivalentes para
+  Eventos, com certificação por granularidade inteira exata. O desempate
+  ordena ``seismic_id`` lexicograficamente, permuta com
+  ``numpy.random.PCG64(random_state)`` (padrão ``42``) e prefere treino quando
+  todos os seis ótimos são preservados. A quantidade de Eventos de teste decorre
+  da otimização; informar ``test_event_count`` na configuração v2 levanta
+  ``ValueError`` (inclusive com ``run_split=False`` ou valor nulo). O LOF atua
+  apenas sobre ``train_df``, sem refazer o split nem alterar
+  ``train_pre_lof_df`` ou ``test_df``.
 - **Política de máscara e histórico pré-LOF**: os perfis espectrais usam apenas
   os ``record_id`` elegíveis de ``train_pre_lof_df`` na faixa nominal inclusiva
   de ``0,1`` a ``2,0`` s (380 pontos em ``v0005``, sem interpolação). Em cada

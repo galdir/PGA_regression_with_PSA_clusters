@@ -197,6 +197,13 @@ def test_clustering_seam1_grid_valid_trios_formulas_and_h1_h2_symmetry(tmp_path:
         _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", pga=12.0),
         _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", pga=13.0),
         _make_pga_row("EV3/STA1_01", "EV3", "STA1", "STA1_01", pga=14.0),
+        # Eventos de preenchimento dos demais estratos em STA_PAD (mantém EV1/EV2 no treino e EV3 no teste)
+        _make_pga_row("P0_A/STA_PAD_01", "P0_A", "STA_PAD", "STA_PAD_01", gcmt_mw=5.8, pga=10.1),
+        _make_pga_row("P0_B/STA_PAD_01", "P0_B", "STA_PAD", "STA_PAD_01", gcmt_mw=5.9, pga=10.2),
+        _make_pga_row("P2_A/STA_PAD_01", "P2_A", "STA_PAD", "STA_PAD_01", gcmt_mw=6.8, pga=10.3),
+        _make_pga_row("P2_B/STA_PAD_01", "P2_B", "STA_PAD", "STA_PAD_01", gcmt_mw=7.0, pga=10.4),
+        _make_pga_row("P3_A/STA_PAD_01", "P3_A", "STA_PAD", "STA_PAD_01", gcmt_mw=7.4, pga=10.5),
+        _make_pga_row("P3_B/STA_PAD_01", "P3_B", "STA_PAD", "STA_PAD_01", gcmt_mw=7.6, pga=10.6),
         {
             **_make_pga_row("EV_EXCL/STA1_01", "EV_EXCL", "STA1", "STA1_01", pga=15.0),
             "gcmt_mw": float("nan"),
@@ -235,6 +242,11 @@ def test_clustering_seam1_grid_valid_trios_formulas_and_h1_h2_symmetry(tmp_path:
         "EXTRA/STA1_01::V": [1.0, 7000.0, 7000.0, 7000.0, 1.0],
         "EXTRA/STA1_01::H1": [1.0, 7000.0, 7000.0, 7000.0, 1.0],
         "EXTRA/STA1_01::H2": [1.0, 7000.0, 7000.0, 7000.0, 1.0],
+        **{
+            f"{ev}/STA_PAD_01::{comp}": [1.0, 2.0, 2.0, 2.0, 1.0]
+            for ev in ("P0_A", "P0_B", "P2_A", "P2_B", "P3_A", "P3_B")
+            for comp in ("V", "H1", "H2")
+        },
     }
     invalid_entries = [("EV2/STA1_01::V", 2, "tail_sensitive")]
 
@@ -260,7 +272,6 @@ def test_clustering_seam1_grid_valid_trios_formulas_and_h1_h2_symmetry(tmp_path:
         psa_v2_dir=str(psa_dir),
         random_state=42,
         prep_config={
-            "test_event_count": 1,
             "target_test_ratio": 0.2,
             "k_values": k_cfg,
         },
@@ -273,7 +284,7 @@ def test_clustering_seam1_grid_valid_trios_formulas_and_h1_h2_symmetry(tmp_path:
     # Grade analítica: apenas [0.1, 0.5, 2.0] em ordem crescente
     expected_periods = [0.1, 0.5, 2.0]
     assert list(res.support_counts.index) == expected_periods
-    assert list(res.support_counts.columns) == ["STA1", "STA2"]
+    assert list(res.support_counts.columns) == ["STA1", "STA2", "STA_PAD"]
     assert res.support_counts["STA1"].tolist() == [2, 1, 2]
     assert res.support_counts["STA2"].tolist() == [2, 2, 2]
 
@@ -319,7 +330,6 @@ def test_clustering_seam1_grid_valid_trios_formulas_and_h1_h2_symmetry(tmp_path:
         psa_v2_dir=str(psa_swapped),
         random_state=42,
         prep_config={
-            "test_event_count": 1,
             "target_test_ratio": 0.2,
             "k_values": k_cfg,
         },
@@ -342,6 +352,12 @@ def test_clustering_seam2_missing_support_error_and_pre_lof_history(tmp_path: Pa
         _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", pga=12.0),
         _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", pga=13.0),
         _make_pga_row("EV3/STA2_01", "EV3", "STA2", "STA2_01", pga=14.0),
+        _make_pga_row("P0_A/STA2_01", "P0_A", "STA2", "STA2_01", gcmt_mw=5.8, pga=14.1),
+        _make_pga_row("P0_B/STA2_01", "P0_B", "STA2", "STA2_01", gcmt_mw=5.9, pga=14.2),
+        _make_pga_row("P2_A/STA2_01", "P2_A", "STA2", "STA2_01", gcmt_mw=6.8, pga=14.3),
+        _make_pga_row("P2_B/STA2_01", "P2_B", "STA2", "STA2_01", gcmt_mw=7.0, pga=14.4),
+        _make_pga_row("P3_A/STA2_01", "P3_A", "STA2", "STA2_01", gcmt_mw=7.4, pga=14.5),
+        _make_pga_row("P3_B/STA2_01", "P3_B", "STA2", "STA2_01", gcmt_mw=7.6, pga=14.6),
     ]
     spectra_gap = {
         f"{r['record_id']}::{comp}": [1.0, 2.0, 3.0]
@@ -367,7 +383,6 @@ def test_clustering_seam2_missing_support_error_and_pre_lof_history(tmp_path: Pa
             pga_path=str(pga_gap),
             psa_v2_dir=str(psa_gap),
             prep_config={
-                "test_event_count": 1,
                 "target_test_ratio": 0.2,
                 "k_values": {"spectral_means": 2},
             },
@@ -415,6 +430,9 @@ def test_clustering_seam2_missing_support_error_and_pre_lof_history(tmp_path: Pa
     pga_rows_lof.append(_make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", pga=10.2))
     pga_rows_lof.append(_make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", pga=10.3))
     pga_rows_lof.append(_make_pga_row("EV2/STA_OUT_01", "EV2", "STA_OUT", "STA_OUT_01", pga=10.4))
+    # Preenche os demais estratos sem afetar EV1/EV2
+    for ev, mw in (("P0_A", 5.8), ("P0_B", 5.9), ("P2_A", 6.8), ("P2_B", 7.0), ("P3_A", 7.4), ("P3_B", 7.6)):
+        pga_rows_lof.append(_make_pga_row(f"{ev}/STA1_01", ev, "STA1", "STA1_01", gcmt_mw=mw, pga=11.0))
 
     spectra_lof: dict[str, list[float]] = {}
     for r in pga_rows_lof:
@@ -441,7 +459,6 @@ def test_clustering_seam2_missing_support_error_and_pre_lof_history(tmp_path: Pa
         psa_v2_dir=str(psa_lof),
         random_state=42,
         prep_config={
-            "test_event_count": 1,
             "target_test_ratio": 0.2,
             "lof_n_neighbors": 5,
             "k_values": {"spectral_means": 2},
@@ -488,6 +505,12 @@ def test_clustering_seam3_test_independence_shared_station_reproducibility_and_m
         _make_pga_row("EV4/STA2_01", "EV4", "STA2", "STA2_01", pga=17.0),
         _make_pga_row("EV3/STA1_01", "EV3", "STA1", "STA1_01", pga=18.0),
         _make_pga_row("EV3/STA2_01", "EV3", "STA2", "STA2_01", pga=19.0),
+        _make_pga_row("P0_A/STA_PAD_01", "P0_A", "STA_PAD", "STA_PAD_01", gcmt_mw=5.8, pga=10.1),
+        _make_pga_row("P0_B/STA_PAD_01", "P0_B", "STA_PAD", "STA_PAD_01", gcmt_mw=5.9, pga=10.2),
+        _make_pga_row("P2_A/STA_PAD_01", "P2_A", "STA_PAD", "STA_PAD_01", gcmt_mw=6.8, pga=10.3),
+        _make_pga_row("P2_B/STA_PAD_01", "P2_B", "STA_PAD", "STA_PAD_01", gcmt_mw=7.0, pga=10.4),
+        _make_pga_row("P3_A/STA_PAD_01", "P3_A", "STA_PAD", "STA_PAD_01", gcmt_mw=7.4, pga=10.5),
+        _make_pga_row("P3_B/STA_PAD_01", "P3_B", "STA_PAD", "STA_PAD_01", gcmt_mw=7.6, pga=10.6),
     ]
 
     def _base_spectra(test_mult: float) -> dict[str, list[float]]:
@@ -531,7 +554,6 @@ def test_clustering_seam3_test_independence_shared_station_reproducibility_and_m
         spectra_by_series=_base_spectra(500.0),
     )
     cfg = {
-        "test_event_count": 1,
         "target_test_ratio": 0.2,
         "k_values": {
             "spectral_coefs": 2,

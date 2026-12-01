@@ -19,7 +19,12 @@ from sklearn.cluster import KMeans
 from sklearn.preprocessing import MinMaxScaler
 
 import config
-from known_station_split import split_events_known_stations
+from known_station_split import (
+    MAGNITUDE_STRATA,
+    SPLIT_PROTOCOL_ID,
+    assign_magnitude_stratum,
+    split_events_known_stations,
+)
 from preprocessing import remove_outliers
 
 REQUIRED_PSA_ARTIFACTS: dict[str, str] = {
@@ -1061,10 +1066,12 @@ def prepare_v2_population(
     prep_config:
         Dicionário opcional de configuração com chaves ``'pga_path'``,
         ``'psa_v2_dir'``, ``'random_state'``, ``'run_split'`` (padrão ``True``),
-        ``'test_event_count'`` (padrão ``13``), ``'target_test_ratio'``
-        (padrão ``0.2``), ``'lof_n_neighbors'`` (padrão ``200``),
-        ``'run_clusters'``, ``'representations'``, ``'k_values'`` e
-        ``'period_range'`` (padrão ``(0.1, 2.0)``).
+        ``'target_test_ratio'`` (padrão ``0.2``), ``'lof_n_neighbors'``
+        (padrão ``200``), ``'run_clusters'``, ``'representations'``,
+        ``'k_values'`` e ``'period_range'`` (padrão ``(0.1, 2.0)``).
+        A chave legada ``'test_event_count'`` não é aceita neste protocolo e
+        produz ``ValueError`` mesmo quando ``run_split=False`` ou seu valor
+        é ``None``.
     cluster_col:
         Coluna de cluster solicitada (``None`` ou ``'none'`` para não gerar
         perfis/clusters, uma coluna de ``config.CLUSTER_COLUMNS``, ou ``'all'``
@@ -1083,11 +1090,20 @@ def prepare_v2_population(
     --------
     FileNotFoundError, ValueError, RuntimeError
         Propagadas das etapas de validação dos insumos, vínculo,
-        elegibilidade, resolução/validação do split ou construção de perfis e
-        clusters (incluindo falta completa de suporte espectral, ``K`` inválido,
-        solicitação de clusters com ``run_split=False`` ou estação sem mapa).
+        elegibilidade, configuração (incluindo rejeição explícita de
+        ``test_event_count``), inviabilidade de estratos ou cobertura de
+        estações (``ValueError``), certificação/execução do solver MILP
+        (``RuntimeError``) ou construção de perfis e clusters (falta completa de
+        suporte espectral, ``K`` inválido, solicitação de clusters com
+        ``run_split=False`` ou estação sem mapa).
     """
     cfg = dict(prep_config or {})
+    if "test_event_count" in cfg:
+        raise ValueError(
+            "O parâmetro legado 'test_event_count' foi removido do protocolo "
+            f"estratificado '{SPLIT_PROTOCOL_ID}'; a quantidade de Eventos de "
+            "teste decorre da otimização lexicográfica por Estrato de magnitude."
+        )
     resolved_pga_path = Path(
         pga_path or cfg.get("pga_path") or config.RAW_EARTHQUAKES_PGA_PATH
     )
@@ -1141,11 +1157,9 @@ def prepare_v2_population(
     clustering_diag: dict[str, Any] | None = None
 
     if run_split:
-        test_event_count = cfg.get("test_event_count", config.V2_TEST_EVENT_COUNT)
         target_test_ratio = cfg.get("target_test_ratio", config.V2_TARGET_TEST_RATIO)
         train_pre_lof_df, test_df, split_info = split_events_known_stations(
             eligible_df,
-            test_event_count=test_event_count,
             target_test_ratio=target_test_ratio,
             random_state=resolved_random_state,
         )
@@ -1203,6 +1217,24 @@ def prepare_v2_population(
                 "max_trio_support": int(support_counts.to_numpy().max()),
             }
 
+        post_lof_strata_series = train_df[config.ANALYSIS_MAGNITUDE_COLUMN].map(
+            assign_magnitude_stratum
+        )
+        post_lof_events_by_stratum = (
+            train_df.assign(_stratum=post_lof_strata_series)
+            .groupby("_stratum", sort=False)["seismic_id"]
+            .nunique()
+            .to_dict()
+        )
+        post_lof_records_by_stratum = post_lof_strata_series.value_counts().to_dict()
+        train_post_lof_by_stratum = {
+            spec["stratum_id"]: {
+                "records": int(post_lof_records_by_stratum.get(spec["stratum_id"], 0)),
+                "events": int(post_lof_events_by_stratum.get(spec["stratum_id"], 0)),
+            }
+            for spec in MAGNITUDE_STRATA
+        }
+
         counts.update(
             {
                 "train_pre_lof_records": int(len(train_pre_lof_df)),
@@ -1213,6 +1245,7 @@ def prepare_v2_population(
                 "test_events": split_info["counts"]["test_events"],
                 "train_stations": split_info["counts"]["train_stations"],
                 "test_stations": split_info["counts"]["test_stations"],
+                "train_post_lof_by_stratum": train_post_lof_by_stratum,
             }
         )
 
@@ -1228,9 +1261,6 @@ def prepare_v2_population(
         "config": {
             "random_state": int(resolved_random_state),
             "run_split": run_split,
-            "test_event_count": int(
-                cfg.get("test_event_count", config.V2_TEST_EVENT_COUNT)
-            ),
             "target_test_ratio": float(
                 cfg.get("target_test_ratio", config.V2_TARGET_TEST_RATIO)
             ),
