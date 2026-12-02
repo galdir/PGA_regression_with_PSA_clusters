@@ -677,10 +677,11 @@ def select_eligible_sample(
     """Separa exclusões auditáveis pré-split e constrói a amostra elegível.
 
     Exige ``gcmt_mw`` finita, atributos finitos em
-    ``config.V2_REQUIRED_RAW_FEATURES``, ``calculated_incidence_angle > 0`` e
-    ``peak_ground_acceleration`` finita e positiva. Múltiplos motivos no mesmo
-    ``record_id`` geram uma única linha em ``exclusions_df``. Preserva
-    ``magnitude`` e ``magnitude_type`` originais intactos.
+    ``config.V2_REQUIRED_RAW_FEATURES``, ``depth > 0``,
+    ``calculated_hypocentral_distance > 0`` e ``peak_ground_acceleration`` finita
+    e positiva. Múltiplos motivos no mesmo ``record_id`` geram uma única linha em
+    ``exclusions_df``. Preserva ``magnitude`` e ``magnitude_type`` originais
+    intactos.
 
     Retorno
     -------
@@ -707,10 +708,12 @@ def select_eligible_sample(
     feature_finite_masks = {
         col: _is_finite_numeric(pga_df[col]) for col in config.V2_REQUIRED_RAW_FEATURES
     }
-    angle_vals = pd.to_numeric(
-        pga_df["calculated_incidence_angle"], errors="coerce"
+    depth_vals = pd.to_numeric(pga_df["depth"], errors="coerce").to_numpy(dtype=float)
+    depth_positive = np.isfinite(depth_vals) & (depth_vals > 0.0)
+    hypo_vals = pd.to_numeric(
+        pga_df["calculated_hypocentral_distance"], errors="coerce"
     ).to_numpy(dtype=float)
-    angle_positive = np.isfinite(angle_vals) & (angle_vals > 0.0)
+    hypo_positive = np.isfinite(hypo_vals) & (hypo_vals > 0.0)
 
     pga_vals = pd.to_numeric(
         pga_df["peak_ground_acceleration"], errors="coerce"
@@ -736,12 +739,16 @@ def select_eligible_sample(
             reasons.append("nonfinite_required_feature")
             fields.extend(missing_req)
 
+        if feature_finite_masks["depth"][idx] and not depth_positive[idx]:
+            reasons.append("nonpositive_depth")
+            fields.append("depth")
+
         if (
-            feature_finite_masks["calculated_incidence_angle"][idx]
-            and not angle_positive[idx]
+            feature_finite_masks["calculated_hypocentral_distance"][idx]
+            and not hypo_positive[idx]
         ):
-            reasons.append("nonpositive_incidence_angle")
-            fields.append("calculated_incidence_angle")
+            reasons.append("nonpositive_hypocentral_distance")
+            fields.append("calculated_hypocentral_distance")
 
         if not pga_valid[idx]:
             reasons.append("nonfinite_or_nonpositive_pga")
@@ -776,10 +783,13 @@ def select_eligible_sample(
 
     # Engenharia de atributos usando gcmt_mw como magnitude da análise e preservando
     # magnitude / magnitude_type originais intactos.
-    eligible_df["log_incidence_angle"] = np.log(
-        pd.to_numeric(eligible_df["calculated_incidence_angle"], errors="raise").to_numpy(
-            dtype=float
-        )
+    eligible_df["log_hypocentral_distance"] = np.log(
+        pd.to_numeric(
+            eligible_df["calculated_hypocentral_distance"], errors="raise"
+        ).to_numpy(dtype=float)
+    )
+    eligible_df["log_depth"] = np.log(
+        pd.to_numeric(eligible_df["depth"], errors="raise").to_numpy(dtype=float)
     )
     eligible_df["magnitude_cat"] = _cut_category(
         eligible_df[config.ANALYSIS_MAGNITUDE_COLUMN],
@@ -790,11 +800,6 @@ def select_eligible_sample(
         eligible_df["peak_ground_acceleration"],
         bins=[0.0, 2, 4, 6, 10, 18, 30, 80, np.inf],
         labels=[1, 2, 3, 4, 5, 6, 7, 8],
-    )
-    eligible_df["calculated_epicentral_distance_cat"] = _cut_category(
-        eligible_df["calculated_epicentral_distance"],
-        bins=[0.0, 130, 200, 280, 330, 430, np.inf],
-        labels=[1, 2, 3, 4, 5, 6],
     )
     eligible_df["depth_cat"] = _cut_category(
         eligible_df["depth"],
@@ -2393,6 +2398,7 @@ def format_preparation_summary(prepared: PreparedData) -> str:
         "1. Preparação compartilhada (contrato PSA v2 / v0005) concluída:",
         f"   -> Publicação PSA: {prepared.diagnostics.get('publication_version')}",
         f"   -> Magnitude da análise: {config.ANALYSIS_MAGNITUDE_COLUMN}",
+        f"   -> Atributos numéricos do modelo: {', '.join(config.V2_MODEL_NUM_FEATURES)}",
         f"   -> Registros no catálogo: {counts['catalog_records']}",
         f"   -> Registros elegíveis: {counts['eligible_records']}",
     ]

@@ -803,6 +803,7 @@ def test_stratified_split_v3_infeasible_conflict_with_extremes(tmp_path: Path):
 def test_format_preparation_summary_v3_and_run_split_false(tmp_path: Path):
     """Slice 3 (v3): resumo textual exibe protocolo v3, política de extremos e faixas efetivas; seguro sem split."""
     from data_preparation import format_preparation_summary
+    import config
 
     rows: list[dict[str, Any]] = []
     _add_event_rows(rows, "S0_MIN", 5.5, "STA1", 1)
@@ -821,6 +822,8 @@ def test_format_preparation_summary_v3_and_run_split_false(tmp_path: Path):
     assert "at_least_one_min_and_max_in_train" in summary
     assert "5.5" in summary and "8.2" in summary
     assert "6.0" in summary and "7.4" in summary
+    expected_features_str = ", ".join(config.V2_MODEL_NUM_FEATURES)
+    assert expected_features_str in summary
 
     # População parcial com run_split=False: não exige estratos completos nem magnitude_envelope
     rows_partial = [
@@ -836,4 +839,5 @@ def test_format_preparation_summary_v3_and_run_split_false(tmp_path: Path):
     )
     summary_no_split = format_preparation_summary(res_no_split)
     assert "Registros elegíveis: 2" in summary_no_split
+    assert expected_features_str in summary_no_split
     assert "Protocolo de split" not in summary_no_split

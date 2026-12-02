@@ -412,6 +412,8 @@ def _make_pga_row(
     angle: float = 15.0,
     pga: float = 10.0,
     depth: float = 12.0,
+    hypocentral: float = 51.4,
+    epicentral: float = 50.0,
 ) -> dict[str, Any]:
     return {
         "record_id": record_id,
@@ -430,8 +432,8 @@ def _make_pga_row(
         "station_latitude": 17.1,
         "station_longitude": -100.1,
         "source_off_shore": True,
-        "calculated_epicentral_distance": 50.0,
-        "calculated_hypocentral_distance": 51.4,
+        "calculated_epicentral_distance": epicentral,
+        "calculated_hypocentral_distance": hypocentral,
         "calculated_incidence_angle": angle,
     }
 
@@ -537,7 +539,7 @@ def test_prepare_data_v2_deduplicates_multi_reason_exclusions_and_fails_on_empty
             "STA2_01",
             gcmt_mw=None,
             depth=float("nan"),
-            angle=0.0,
+            hypocentral=0.0,
             pga=-2.0,
         ),
     ]
@@ -559,9 +561,11 @@ def test_prepare_data_v2_deduplicates_multi_reason_exclusions_and_fails_on_empty
     assert {
         "missing_or_nonfinite_gcmt_mw",
         "nonfinite_required_feature",
-        "nonpositive_incidence_angle",
+        "nonpositive_hypocentral_distance",
         "nonfinite_or_nonpositive_pga",
     }.issubset(reasons)
+    assert "nonpositive_depth" not in reasons
+    assert "nonpositive_incidence_angle" not in reasons
 
     rows_empty = [
         _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", gcmt_mw=None),
@@ -597,3 +601,184 @@ def test_prepare_data_v2_snapshot_counts_and_hash_preservation():
         for p in [pga_path, *sorted(psa_dir.iterdir())]
     }
     assert after == before
+
+
+def test_v2_feature_and_eligibility_config_contract():
+    """Slice 1: constantes v2 em config definem features GMPE, LOF acoplado e requisitos enxutos."""
+    import config
+
+    assert config.V2_MODEL_NUM_FEATURES == [
+        "gcmt_mw",
+        "log_hypocentral_distance",
+        "calculated_hypocentral_distance",
+        "log_depth",
+        "source_off_shore",
+    ]
+    assert config.V2_OUTLIER_FEATURES == [
+        "gcmt_mw",
+        "log_hypocentral_distance",
+        "calculated_hypocentral_distance",
+        "log_depth",
+        "source_off_shore",
+        "peak_ground_acceleration",
+    ]
+    assert config.V2_REQUIRED_RAW_FEATURES == [
+        "depth",
+        "calculated_hypocentral_distance",
+        "source_off_shore",
+    ]
+
+
+def test_prepare_data_v2_gmpe_features_and_lean_eligibility(tmp_path: Path):
+    """Slice 2: gera log_hypocentral_distance/log_depth, rejeita <=0 finito e dispensa epicentral/ângulo."""
+    row_ok = _make_pga_row(
+        "EV1/STA1_01",
+        "EV1",
+        "STA1",
+        "STA1_01",
+        gcmt_mw=6.5,
+        depth=12.5,
+        hypocentral=64.0,
+        epicentral=62.0,
+        angle=25.0,
+    )
+    row_zero_depth = _make_pga_row(
+        "EV1/STA2_01",
+        "EV1",
+        "STA2",
+        "STA2_01",
+        gcmt_mw=6.5,
+        depth=0.0,
+        hypocentral=50.0,
+    )
+    row_neg_hyp = _make_pga_row(
+        "EV1/STA3_01",
+        "EV1",
+        "STA3",
+        "STA3_01",
+        gcmt_mw=6.5,
+        depth=10.0,
+        hypocentral=-5.0,
+    )
+    row_nan_hyp = _make_pga_row(
+        "EV1/STA4_01",
+        "EV1",
+        "STA4",
+        "STA4_01",
+        gcmt_mw=6.5,
+        depth=10.0,
+        hypocentral=float("nan"),
+    )
+
+    pga_path, psa_dir = build_v2_fixture(
+        tmp_path / "with_optional_cols",
+        pga_rows=[row_ok, row_zero_depth, row_neg_hyp, row_nan_hyp],
+    )
+    res = prepare_data(
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config={"run_split": False},
+    )
+
+    assert list(res.eligible_df["record_id"]) == ["EV1/STA1_01"]
+    assert np.isclose(res.eligible_df.loc[0, "log_hypocentral_distance"], np.log(64.0))
+    assert np.isclose(res.eligible_df.loc[0, "log_depth"], np.log(12.5))
+    assert "log_incidence_angle" not in res.eligible_df.columns
+    assert "calculated_epicentral_distance_cat" not in res.eligible_df.columns
+    # Colunas opcionais presentes no catálogo de entrada são preservadas
+    assert "calculated_epicentral_distance" in res.eligible_df.columns
+    assert "calculated_incidence_angle" in res.eligible_df.columns
+
+    excl_by_id = res.exclusions_df.set_index("record_id")["reasons"].to_dict()
+    assert excl_by_id["EV1/STA2_01"] == ("nonpositive_depth",)
+    assert excl_by_id["EV1/STA3_01"] == ("nonpositive_hypocentral_distance",)
+    assert excl_by_id["EV1/STA4_01"] == ("nonfinite_required_feature",)
+
+    # Catálogo sem calculated_epicentral_distance nem calculated_incidence_angle deve funcionar
+    lean_row = {
+        k: v
+        for k, v in row_ok.items()
+        if k not in {"calculated_epicentral_distance", "calculated_incidence_angle"}
+    }
+    pga_lean, psa_lean = build_v2_fixture(tmp_path / "lean_cols", pga_rows=[lean_row])
+    res_lean = prepare_data(
+        use_v2=True,
+        pga_path=str(pga_lean),
+        psa_v2_dir=str(psa_lean),
+        prep_config={"run_split": False},
+    )
+    assert len(res_lean.eligible_df) == 1
+    assert np.isclose(res_lean.eligible_df.loc[0, "log_hypocentral_distance"], np.log(64.0))
+    assert np.isclose(res_lean.eligible_df.loc[0, "log_depth"], np.log(12.5))
+    assert "log_incidence_angle" not in res_lean.eligible_df.columns
+    assert "calculated_epicentral_distance_cat" not in res_lean.eligible_df.columns
+
+
+def test_prepare_data_v2_lof_removes_synthetic_outlier_in_new_space_only_from_train(
+    tmp_path: Path,
+):
+    """Slice 3: LOF atua só em train_df no novo V2_OUTLIER_FEATURES, preservando pré-LOF, teste e clusters."""
+    rng = np.random.default_rng(42)
+    rows: list[dict[str, Any]] = []
+
+    # 8 eventos cobrindo os 4 estratos (S0..S3) com extremos no treino;
+    # S0_MIN recebe 1000 registros normais + 1 outlier extremo em log_depth/log_hypocentral_distance.
+    event_specs = [
+        ("S0_MIN", 5.5, 1000),
+        ("S0_B", 6.0, 2),
+        ("S1_A", 6.2, 4),
+        ("S1_B", 6.4, 2),
+        ("S2_A", 6.8, 4),
+        ("S2_B", 7.0, 2),
+        ("S3_A", 7.4, 2),
+        ("S3_MAX", 8.2, 4),
+    ]
+    for ev_id, mw, n_recs in event_specs:
+        for i in range(n_recs):
+            rows.append(
+                _make_pga_row(
+                    f"{ev_id}/STA1_{i:04d}",
+                    ev_id,
+                    "STA1",
+                    f"STA1_{i:04d}",
+                    gcmt_mw=mw,
+                    depth=float(15.0 + rng.normal(0.0, 0.5)),
+                    hypocentral=float(60.0 + rng.normal(0.0, 1.0)),
+                    pga=float(10.0 + rng.normal(0.0, 0.5)),
+                )
+            )
+
+    outlier_id = "S0_MIN/STA1_OUTLIER"
+    rows.append(
+        _make_pga_row(
+            outlier_id,
+            "S0_MIN",
+            "STA1",
+            "STA1_OUTLIER",
+            gcmt_mw=5.5,
+            depth=0.05,
+            hypocentral=5000.0,
+            pga=500.0,
+        )
+    )
+
+    pga_path, psa_dir = build_v2_fixture(tmp_path / "lof_new_space", pga_rows=rows)
+    res = prepare_data(
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config={"representations": ["spectral_means"], "k_values": {"spectral_means": 1}},
+    )
+
+    assert res.train_pre_lof_df is not None
+    assert res.train_df is not None
+    assert res.test_df is not None
+    assert res.split_info is not None
+
+    assert outlier_id in set(res.train_pre_lof_df["record_id"])
+    assert outlier_id not in set(res.train_df["record_id"])
+    assert len(res.train_df) < len(res.train_pre_lof_df)
+    assert res.split_info["protocol_id"] == "known_stations_mw_stratified_v3"
+    assert res.diagnostics["clustering"]["history_scope"] == "train_pre_lof"
+    assert res.diagnostics["clustering"]["history_records_count"] == len(res.train_pre_lof_df)

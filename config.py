@@ -29,9 +29,11 @@ OUTLIER_FEATURES = MODEL_NUM_FEATURES + ['peak_ground_acceleration']
 
 # Features Numéricas para Modelagem no contrato v2 (usa gcmt_mw como magnitude da análise)
 V2_MODEL_NUM_FEATURES = [
-    ANALYSIS_MAGNITUDE_COLUMN, 'calculated_epicentral_distance', 'depth',
-    'log_incidence_angle', 'calculated_hypocentral_distance',
-    'source_off_shore'
+    ANALYSIS_MAGNITUDE_COLUMN,
+    'log_hypocentral_distance',
+    'calculated_hypocentral_distance',
+    'log_depth',
+    'source_off_shore',
 ]
 
 # Features usadas na detecção de Outliers no contrato v2
@@ -43,9 +45,7 @@ V2_LOF_N_NEIGHBORS = 200
 
 # Atributos brutos exigidos antes da engenharia de atributos no contrato v2
 V2_REQUIRED_RAW_FEATURES = [
-    'calculated_epicentral_distance',
     'depth',
-    'calculated_incidence_angle',
     'calculated_hypocentral_distance',
     'source_off_shore',
 ]
