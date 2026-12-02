@@ -49,6 +49,6 @@ CLUSTER_COLUMNS = [
 OPTIMAL_K_VALUES = {
     'spectral_coefs': 4,
     'spectral_means': 4,
-    'spectral_horiz_means': 4,
+    'spectral_horiz_means': 2,
     'spectral_vert_means': 4
 }
