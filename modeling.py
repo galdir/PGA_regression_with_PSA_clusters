@@ -223,7 +223,7 @@ def tune_random_forest(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Ser
 
 
 def tune_xgboost(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series, 
-                 preprocessor: ColumnTransformer, n_trials: int = 300, random_state: int = 42):
+                 preprocessor: ColumnTransformer, n_trials: int = 500, random_state: int = 42):
     """
     Executa a busca de hiperparâmetros para o XGBoost usando Optuna e GroupKFold
     (agrupando pelos IDs dos terremotos para evitar Data Leakage) diretamente em log(PGA).
@@ -245,7 +245,7 @@ def tune_xgboost(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series,
             'n_estimators': trial.suggest_int('n_estimators', 50, 800),
             'learning_rate': trial.suggest_float('learning_rate', 5e-3, 0.2, log=True),
             'max_depth': trial.suggest_int('max_depth', 1, 6),
-            'subsample': trial.suggest_float('subsample', 0.5, 1.0),
+            'subsample': trial.suggest_float('subsample', 0.3, 1.0),
             'colsample_bytree': trial.suggest_float('colsample_bytree', 0.6, 1.0),
             'min_child_weight': trial.suggest_int('min_child_weight', 1, 50),
             'gamma': trial.suggest_float('gamma', 1e-4, 1.0, log=True),
