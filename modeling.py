@@ -98,10 +98,16 @@ def build_elasticnet(preprocessor: ColumnTransformer, alpha: float = 0.1, l1_rat
         ))
     ])
 
-def build_random_forest(preprocessor: ColumnTransformer, n_estimators: int, 
-                        max_depth: int, min_samples_split: int, 
-                        min_samples_leaf: int, max_features: float) -> Pipeline:
-    """Constrói a pipeline para Random Forest usando os melhores hiperparâmetros originais."""
+def build_random_forest(
+    preprocessor: ColumnTransformer,
+    n_estimators: int,
+    max_depth: int,
+    min_samples_split: int,
+    min_samples_leaf: int,
+    max_features: float,
+    max_samples: float | None = None,
+) -> Pipeline:
+    """Constrói a pipeline para Random Forest em ``log(PGA)``."""
     return Pipeline([
         ('preprocessor', preprocessor),
         ('model', TransformedTargetRegressor(
@@ -111,6 +117,7 @@ def build_random_forest(preprocessor: ColumnTransformer, n_estimators: int,
                 max_depth=max_depth,
                 min_samples_split=min_samples_split,
                 min_samples_leaf=min_samples_leaf,
+                max_samples=max_samples,
                 oob_score=False,
                 warm_start=False,
                 random_state=42
@@ -246,11 +253,22 @@ def build_dnn_model(
 # HYPERPARAMETER TUNING FUNCTIONS
 # ==============================================================================
 
-def tune_random_forest(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series, preprocessor: ColumnTransformer, 
-                       n_trials: int = 300, random_state: int = 42):
+def tune_random_forest(
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    groups: pd.Series,
+    preprocessor: ColumnTransformer,
+    n_trials: int = 500,
+    random_state: int = 42,
+):
     """
     Executa a busca de hiperparâmetros para o Random Forest usando Optuna e GroupKFold
     (agrupando pelos IDs dos terremotos para evitar Data Leakage) diretamente em log(PGA).
+
+    Inclui ``max_samples`` para subamostragem por árvore (descorrelação e regularização
+    em dados agrupados por evento sísmico) e espaço de busca recalibrado para
+    ``n_estimators``, ``max_depth``, ``min_samples_split``, ``min_samples_leaf`` e
+    ``max_features``.
 
     Espera ``y_train`` em escala linear com valores finitos e estritamente positivos
     (``> 0``), levantando ``ValueError`` caso contrário antes de aplicar ``np.log``.
@@ -259,13 +277,14 @@ def tune_random_forest(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Ser
 
     def objective(trial):
         param = {
-            'n_estimators': trial.suggest_int('n_estimators', 100, 2000),
-            'max_depth': trial.suggest_int('max_depth', 3, 50),
-            'min_samples_split': trial.suggest_int('min_samples_split', 2, 20),
-            'min_samples_leaf': trial.suggest_int('min_samples_leaf', 1, 20),
-            'max_features': trial.suggest_float('max_features', 0.1, 1.0),
+            'n_estimators': trial.suggest_int('n_estimators', 200, 1000),
+            'max_depth': trial.suggest_int('max_depth', 3, 20),
+            'min_samples_split': trial.suggest_int('min_samples_split', 2, 60),
+            'min_samples_leaf': trial.suggest_int('min_samples_leaf', 1, 15),
+            'max_features': trial.suggest_float('max_features', 0.2, 1.0),
+            'max_samples': trial.suggest_float('max_samples', 0.2, 1.0),
             'random_state': random_state,
-            'n_jobs': -1
+            'n_jobs': -1,
         }
 
         pipeline = Pipeline(steps=[
@@ -274,15 +293,21 @@ def tune_random_forest(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Ser
         ])
 
         gkf = GroupKFold(n_splits=5)
-        score = cross_val_score(pipeline, X_train, y_train_log, cv=gkf, groups=groups,
-                                scoring='neg_root_mean_squared_error').mean()
+        score = cross_val_score(
+            pipeline,
+            X_train,
+            y_train_log,
+            cv=gkf,
+            groups=groups,
+            scoring='neg_root_mean_squared_error',
+        ).mean()
         return score
 
     # Adiciona o TPESampler com a semente para garantir reprodutibilidade na escolha dos parâmetros
     sampler = optuna.samplers.TPESampler(seed=random_state)
     study = optuna.create_study(direction='maximize', sampler=sampler)
     study.optimize(objective, n_trials=n_trials)
-    
+
     return study
 
 

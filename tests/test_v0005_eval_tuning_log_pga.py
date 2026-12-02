@@ -258,6 +258,55 @@ def test_tuners_optimize_neg_log_rmse_and_build_rf_keeps_ttr(tuner_name: str):
         assert isinstance(rf_pipe.named_steps["model"], TransformedTargetRegressor)
 
 
+def test_tune_random_forest_optimizes_recalibrated_space_with_max_samples():
+    """tune_random_forest otimiza o espaço recalibrado com max_samples e alinha com build_random_forest."""
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.model_selection import GroupKFold, cross_val_score
+    from sklearn.pipeline import Pipeline
+
+    import modeling
+
+    X_train, y_train, groups, preprocessor = _make_log_scale_tuning_data()
+    study = modeling.tune_random_forest(X_train, y_train, groups, preprocessor, n_trials=2, random_state=42)
+    params = study.best_params
+
+    assert 200 <= params["n_estimators"] <= 1000
+    assert 3 <= params["max_depth"] <= 20
+    assert 2 <= params["min_samples_split"] <= 60
+    assert 1 <= params["min_samples_leaf"] <= 15
+    assert 0.2 <= params["max_features"] <= 1.0
+    assert 0.2 <= params["max_samples"] <= 1.0
+
+    check_pipe = Pipeline(
+        [
+            ("preprocessor", preprocessor),
+            (
+                "model",
+                RandomForestRegressor(
+                    random_state=42,
+                    n_jobs=-1,
+                    **params,
+                ),
+            ),
+        ]
+    )
+    expected_score = cross_val_score(
+        check_pipe,
+        X_train,
+        np.log(y_train.to_numpy()),
+        cv=GroupKFold(n_splits=5),
+        groups=groups,
+        scoring="neg_root_mean_squared_error",
+    ).mean()
+    assert study.best_value == pytest.approx(expected_score, abs=1e-6)
+
+    # Garante compatibilidade direta com build_random_forest (incluindo max_samples)
+    final_pipe = modeling.build_random_forest(preprocessor, **params)
+    assert final_pipe.named_steps["model"].regressor.max_samples == params["max_samples"]
+    final_pipe.fit(X_train, y_train)
+    assert np.all(final_pipe.predict(X_train) > 0)
+
+
 def test_tune_xgboost_optimizes_n_estimators_without_early_stopping_leakage():
     """tune_xgboost otimiza n_estimators no espaço recalibrado e bate exatamente com GroupKFold fixo."""
     import xgboost as xgb
@@ -610,3 +659,21 @@ def test_main_error_analysis_uses_hypocentral_distance(
         "Distância Hipocentral (km)",
         "error_analysis_xgb_dist.png",
     ) in captured_error_calls
+
+
+def test_compute_regression_metrics_clamps_negative_mse_lower_bound_without_warning():
+    """Erro quadrático assimétrico trunca o limite inferior do IC em 0.0 sem RuntimeWarning nem NaN."""
+    import warnings
+    from evaluation import compute_regression_metrics
+
+    y_true = [1.0, 1.0, 1.0, 1.0, 100.0]
+    y_pred = [1.0, 1.0, 1.0, 1.0, 1.0]
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        metrics = compute_regression_metrics(y_true, y_pred)
+
+    runtime_warnings = [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert runtime_warnings == []
+    assert metrics[2] == 0.0
+    assert math.isfinite(metrics[3]) and metrics[3] > metrics[0]

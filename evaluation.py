@@ -69,7 +69,8 @@ def compute_regression_metrics(
     y_pred : array-like
         Valores previstos de PGA em escala linear (finitos e ``> 0``).
     confidence : float, opcional
-        Nível de confiança para o intervalo t-Student dos erros quadráticos.
+        Nível de confiança para o intervalo t-Student dos erros quadráticos
+        (com limite inferior do MSE truncado em ``0.0`` antes de ``sqrt``).
 
     Retorno
     -------
@@ -87,14 +88,15 @@ def compute_regression_metrics(
     test_rmse = float(root_mean_squared_error(y_true_arr, y_pred_arr))
     r2 = float(r2_score(y_true_arr, y_pred_arr))
     squared_errors = (y_pred_arr - y_true_arr) ** 2
-    conf_interval = np.sqrt(
-        stats.t.interval(
-            confidence,
-            len(squared_errors) - 1,
-            loc=np.mean(squared_errors),
-            scale=stats.sem(squared_errors),
-        )
+    mse_interval = stats.t.interval(
+        confidence,
+        len(squared_errors) - 1,
+        loc=np.mean(squared_errors),
+        scale=stats.sem(squared_errors),
     )
+    # Em distribuições muito assimétricas de erro quadrático, o limite inferior simétrico
+    # do intervalo t-Student pode ficar negativo; truncar em 0 respeita MSE >= 0 e evita NaN.
+    conf_interval = np.sqrt(np.maximum(mse_interval, 0.0))
 
     y_true_log = np.log(y_true_arr)
     y_pred_log = np.log(y_pred_arr)
