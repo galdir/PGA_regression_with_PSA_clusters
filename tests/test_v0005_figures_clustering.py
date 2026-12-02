@@ -546,3 +546,228 @@ def test_plot_eda_figures_uses_log_hypocentral_distance_and_log_depth_without_ep
     assert "Calculated Incidence Angle (°)" not in labels
 
 
+def test_cluster_analysis_uses_log_period_weighting_without_minmax_and_n_init_50(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Seam 1: plot_cluster_metrics e plot_silhouette_visualizers usam prepare_clustering_matrix e n_init=50."""
+    import numpy as np
+    from sklearn.cluster import KMeans as RealKMeans
+
+    from psa_v2 import prepare_clustering_matrix
+    import run_cluster_analysis as rca
+
+    periods = [0.1, 0.2, 0.5, 2.0]
+    df_profile = pd.DataFrame(
+        {
+            "STA1": [-0.5, 0.0, 0.4, 0.8],
+            "STA2": [0.8, 0.4, 0.0, -0.5],
+            "STA3": [-0.2, 0.6, 0.6, -0.2],
+            "STA4": [0.1, -0.3, 0.2, 0.5],
+        },
+        index=periods,
+    )
+    expected_matrix = prepare_clustering_matrix(df_profile)
+    captured_calls: list[dict[str, Any]] = []
+
+    class SpyKMeans(RealKMeans):
+        def fit(self, X, y=None, sample_weight=None):
+            captured_calls.append(
+                {
+                    "n_init": self.n_init,
+                    "X": np.asarray(X, dtype=float).copy(),
+                }
+            )
+            return super().fit(X, y=y, sample_weight=sample_weight)
+
+        def fit_predict(self, X, y=None, sample_weight=None):
+            captured_calls.append(
+                {
+                    "n_init": self.n_init,
+                    "X": np.asarray(X, dtype=float).copy(),
+                }
+            )
+            return super().fit_predict(X, y=y, sample_weight=sample_weight)
+
+    monkeypatch.setattr(rca, "KMeans", SpyKMeans)
+
+    rca.plot_cluster_metrics(
+        df_profile,
+        "Spectral Coefficients",
+        tmp_path / "k_eval.png",
+        k_range=range(2, 4),
+        random_state=42,
+    )
+    assert len(captured_calls) >= 2
+    for call in captured_calls:
+        assert call["n_init"] == 50
+        np.testing.assert_allclose(call["X"], expected_matrix.to_numpy())
+
+    captured_calls.clear()
+    rca.plot_silhouette_visualizers(
+        df_profile,
+        "Spectral Coefficients",
+        tmp_path / "sil.png",
+        ks=(2, 3),
+        random_state=42,
+    )
+    assert len(captured_calls) >= 2
+    for call in captured_calls:
+        assert call["n_init"] == 50
+        np.testing.assert_allclose(call["X"], expected_matrix.to_numpy())
+
+
+def test_plot_psa_signals_figure5_uses_dimensionless_log_hv_and_s2s_labels(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Seam 2: Figura 5 (plot_psa_signals) usa rótulos ln(H/V) e δS2S sem 'cm/s²'."""
+    import matplotlib.pyplot as plt
+
+    from data_preparation import prepare_data
+    import generate_figures as gf
+    from psa_v2 import load_and_validate_psa_v2
+
+    pga_path, psa_dir, cfg = _make_figures_fixture(tmp_path / "pub")
+    prepared = prepare_data(
+        cluster_col="all",
+        pga_path=pga_path,
+        psa_v2_dir=psa_dir,
+        random_state=42,
+        prep_config=cfg,
+    )
+    psa_bundle = load_and_validate_psa_v2(psa_dir)
+
+    fig5_meta: dict[str, list[str]] = {}
+    orig_savefig = plt.savefig
+
+    def spy_savefig(fname, *args, **kwargs):
+        if Path(fname).name == "fig_05_vetores_pre_processamento.png":
+            fig = plt.gcf()
+            fig5_meta["ylabels"] = [ax.get_ylabel() for ax in fig.get_axes()]
+            fig5_meta["titles"] = [ax.get_title() for ax in fig.get_axes()]
+        return orig_savefig(fname, *args, **kwargs)
+
+    monkeypatch.setattr(plt, "savefig", spy_savefig)
+
+    figures_dir = tmp_path / "figures"
+    gf.plot_psa_signals(
+        psa_bundle,
+        prepared.profiles,
+        eligible_df=prepared.eligible_df,
+        support_counts=prepared.support_counts,
+        figures_dir=figures_dir,
+    )
+
+    assert (figures_dir / "fig_05_vetores_pre_processamento.png").is_file()
+    ylabels = fig5_meta["ylabels"]
+    titles = fig5_meta["titles"]
+    assert all("cm/s²" not in y for y in ylabels)
+    assert ylabels[0] == "ln(H/V)"
+    assert ylabels[1:] == ["ln(PSA) Site Residual (δS2S)"] * 3
+    assert titles[0] == "(a) Log Spectral Ratio (H/V)"
+    assert "Three Axis" in titles[1] and "δS2S" in titles[1]
+    assert "Horizontal" in titles[2] and "δS2S" in titles[2]
+    assert "Vertical" in titles[3] and "δS2S" in titles[3]
+
+
+def test_plot_clustering_results_uses_weighted_kmeans_n_init_50_and_unweighted_physical_plots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Seam 3: Figuras 6-10 ajustam KMeans ponderado com n_init=50 e plotam curvas físicas reais."""
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from sklearn.cluster import KMeans as RealKMeans
+
+    import generate_figures as gf
+    from psa_v2 import prepare_clustering_matrix
+
+    periods = [0.1, 0.2, 0.5, 2.0]
+    train_means = {
+        rep: pd.DataFrame(
+            {
+                "STA1": [-0.5, 0.0, 0.4, 0.8],
+                "STA2": [0.8, 0.4, 0.0, -0.5],
+                "STA3": [-0.2, 0.6, 0.6, -0.2],
+                "STA4": [0.1, -0.3, 0.2, 0.5],
+                "STA5": [-0.4, -0.1, 0.3, 0.6],
+                "STA6": [0.6, 0.2, -0.2, -0.4],
+            },
+            index=periods,
+        )
+        for rep in (
+            "spectral_means",
+            "spectral_coefs",
+            "spectral_horiz_means",
+            "spectral_vert_means",
+        )
+    }
+    expected_weighted = {
+        rep: prepare_clustering_matrix(df).to_numpy()
+        for rep, df in train_means.items()
+    }
+    captured_kmeans: list[dict[str, Any]] = []
+
+    class SpyKMeans(RealKMeans):
+        def fit(self, X, y=None, sample_weight=None):
+            captured_kmeans.append(
+                {"n_init": self.n_init, "X": np.asarray(X, dtype=float).copy()}
+            )
+            return super().fit(X, y=y, sample_weight=sample_weight)
+
+    monkeypatch.setattr(gf, "KMeans", SpyKMeans)
+
+    fig_axes_data: dict[str, dict[str, Any]] = {}
+    orig_savefig = plt.savefig
+
+    def spy_savefig(fname, *args, **kwargs):
+        name = Path(fname).name
+        if name.startswith("fig_0") or name.startswith("fig_10"):
+            fig = plt.gcf()
+            axes = fig.get_axes()
+            fig_axes_data[name] = {
+                "xlabels": [ax.get_xlabel() for ax in axes],
+                "ylabels": [ax.get_ylabel() for ax in axes],
+                "lines": [
+                    (line.get_xdata().copy(), line.get_ydata().copy())
+                    for ax in axes
+                    for line in ax.get_lines()
+                ],
+            }
+        return orig_savefig(fname, *args, **kwargs)
+
+    monkeypatch.setattr(plt, "savefig", spy_savefig)
+
+    k_values = {rep: 2 for rep in train_means}
+    figures_dir = tmp_path / "figures_no_maps"
+    gf.plot_clustering_results(
+        train_means,
+        k_values=k_values,
+        cluster_maps=None,
+        random_state=42,
+        figures_dir=figures_dir,
+    )
+
+    # 4 chamadas da Fig 6 + 4 chamadas das Figs 7-10
+    assert len(captured_kmeans) == 8
+    for call in captured_kmeans:
+        assert call["n_init"] == 50
+        np.testing.assert_allclose(call["X"], expected_weighted["spectral_means"])
+
+    for fig_name, expected_ylabel in (
+        ("fig_07_kmeans_spectral_means.png", "δS2S (ln PSA)"),
+        ("fig_08_kmeans_spectral_coefs.png", "ln(H/V)"),
+        ("fig_09_kmeans_spectral_horiz_means.png", "δS2S (ln PSA)"),
+        ("fig_10_kmeans_spectral_vert_means.png", "δS2S (ln PSA)"),
+    ):
+        assert (figures_dir / fig_name).is_file()
+        meta = fig_axes_data[fig_name]
+        assert all(lbl == "Period (s)" for lbl in meta["xlabels"])
+        assert meta["ylabels"][0] == expected_ylabel
+        for xdata, ydata in meta["lines"]:
+            np.testing.assert_allclose(xdata, periods)
+            # Curvas físicas não ponderadas preservam valores negativos (sem MinMaxScaler)
+            assert np.min(ydata) < 0.0
+
+

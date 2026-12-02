@@ -100,11 +100,15 @@ Saída e efeitos observáveis
   os ``record_id`` elegíveis de ``train_pre_lof_df`` na faixa nominal inclusiva
   de ``0,1`` a ``2,0`` s (380 pontos em ``v0005``, sem interpolação). Em cada
   estação e período, somente Registros com ``V``, ``H1`` e ``H2``
-  simultaneamente válidos por ``psa_invalid_periods.csv`` e finitos contribuem
-  com pesos iguais. A normalização individual por estação e o ``KMeans``
-  (``n_init=10``, semente explícita, ``config.OPTIMAL_K_VALUES`` = ``4`` para
-  as quatro representações) são ajustados somente no treino, gerando um mapa
-  único ``station_key -> cluster_id`` aplicado a ``train_df`` e ``test_df``.
+  simultaneamente válidos por ``psa_invalid_periods.csv`` e finitos contribuem:
+  ``spectral_coefs`` calcula a média por estação de ``ln(sqrt(H1*H2)/V)`` e
+  ``spectral_means``/``spectral_horiz_means``/``spectral_vert_means`` calculam
+  médias por estação de Resíduos espectrais de sítio (``δS2S`` via OLS contra
+  ``V2_MODEL_NUM_FEATURES``). A ponderação em ``sqrt(Delta ln T)`` (sem
+  ``MinMaxScaler``) e o ``KMeans`` (``n_init=50``, semente explícita,
+  ``config.OPTIMAL_K_VALUES`` = ``4`` para as quatro representações) são
+  ajustados somente no treino, gerando um mapa único ``station_key -> cluster_id``
+  aplicado a ``train_df`` e ``test_df``.
 
 Política de contrato, limites e falhas
 --------------------------------------
@@ -136,33 +140,35 @@ Política de contrato, limites e falhas
   ausência de comprovação do ótimo global levantam ``RuntimeError``.
 - **Persistência, rastreabilidade e vínculo de modelos**:
   ``save_experiment_context`` grava ``experiment_context.json`` (esquema
-  ``psa_v2_experiment_context_v4``, ``context_hash``, publicação, ``gcmt_mw``,
-  ``model_num_features``, ``outlier_features``, hashes dos 7 insumos,
-  configuração sem ``test_event_count``, grade, política de histórico, split
-  pré/pós-LOF com protocolo ``known_stations_mw_stratified_v3`` e versão
+  ``psa_v2_experiment_context_v5``, ``context_hash``, publicação, ``gcmt_mw``,
+  ``model_num_features``, ``outlier_features``, ``clustering_policy``, hashes dos
+  7 insumos, configuração sem ``test_event_count``, grade, política de histórico,
+  split pré/pós-LOF com protocolo ``known_stations_mw_stratified_v3`` e versão
   ``3.0``, ``magnitude_envelope``, ``invariants`` com
   ``test_mw_within_train_envelope``, estratos com limites e fechamento, alvo
   racional normalizado, semente, hierarquia, política de desempate, controles
   numéricos, seis objetivos, evidências de certificação e metadados por
-  representação com ``K`` e semente), ``support_counts.csv`` e
-  ``profile_<representacao>.csv``. ``load_experiment_context`` verifica
+  representação com ``profile_method``, ``K`` e semente), ``support_counts.csv``
+  e ``profile_<representacao>.csv``. ``load_experiment_context`` verifica
   integridade por ``context_hash`` e rejeita contextos anteriores
-  (``psa_v2_experiment_context_v1``, ``psa_v2_experiment_context_v2`` e
-  ``psa_v2_experiment_context_v3``), ``test_event_count`` ou metadados
-  adulterados (inclusive ``model_num_features`` / ``outlier_features`` mesmo
+  (``psa_v2_experiment_context_v1``, ``psa_v2_experiment_context_v2``,
+  ``psa_v2_experiment_context_v3`` e ``psa_v2_experiment_context_v4``),
+  ``test_event_count`` ou metadados adulterados (inclusive
+  ``model_num_features`` / ``outlier_features`` / ``clustering_policy`` mesmo
   quando ``context_hash`` é recalculado) com ``ValueError``, sem migração
   silenciosa. ``trace_contributing_records`` valida os hashes do ``PsaV2Bundle``
   e rastreia ``record_id`` contribuintes apenas do treino pré-LOF.
   ``assign_clusters_from_context`` atribui rótulos a estações conhecidas sem
   exigir PSA e falha com ``ValueError`` para estação desconhecida.
   ``save_pipelines`` / ``load_pipelines`` (``evaluation.py``) vinculam modelos via
-  ``.meta.json`` (esquema ``psa_v2_model_binding_v4`` com identidade,
-  ``model_num_features``, parâmetros do protocolo de split,
-  ``magnitude_envelope_policy`` e ``train_pre_lof_mw_range``) e rejeitam
+  ``.meta.json`` (esquema ``psa_v2_model_binding_v5`` com identidade,
+  ``model_num_features``, ``clustering_policy``, parâmetros do protocolo de
+  split, ``magnitude_envelope_policy`` e ``train_pre_lof_mw_range``) e rejeitam
   artefatos de protocolos anteriores (``psa_v2_model_binding_v1``,
-  ``psa_v2_model_binding_v2`` e ``psa_v2_model_binding_v3``), vínculos
-  incompatíveis ou produtos históricos sem vínculo (como os artefatos legados
-  em ``paper_1_results_revised/``) com orientação explícita.
+  ``psa_v2_model_binding_v2``, ``psa_v2_model_binding_v3`` e
+  ``psa_v2_model_binding_v4``), vínculos incompatíveis ou produtos históricos
+  sem vínculo (como os artefatos legados em ``paper_1_results_revised/``) com
+  orientação explícita.
 """
 
 from __future__ import annotations

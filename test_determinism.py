@@ -52,10 +52,12 @@ Interpretação e limites metodológicos
   ``gcmt_mw``, split estratificado por ``gcmt_mw`` e ``seismic_id`` em estações
   conhecidas ``known_stations_mw_stratified_v3`` com cobertura dos extremos
   globais de ``gcmt_mw`` no treino pré-LOF em escopo de interpolação em
-  magnitude, histórico pré-LOF, perfis espectrais na faixa nominal
-  ``[0.1, 2.0]`` s e mapas ``station_key -> cluster_id``) é determinística para
-  a mesma entrada, configuração e semente. Consulte o guia canônico em
-  ``data_preparation.py``.
+  magnitude, histórico pré-LOF, perfis espectrais ``ln(H/V)`` e ``δS2S`` na
+  faixa nominal ``[0.1, 2.0]`` s, clusterização ``KMeans`` ponderada em
+  ``sqrt(Delta ln T)`` sem ``MinMaxScaler`` com ``n_init=50`` e mapas
+  ``station_key -> cluster_id`` compatíveis com os contratos ``v5``) é
+  determinística para a mesma entrada, configuração e semente. Consulte o guia
+  canônico em ``data_preparation.py``.
 - **Revisões metodológicas ainda separadas**: este teste não avalia
   extrapolação fora da faixa de ``gcmt_mw`` observada no treino, não demonstra
   estabilidade entre múltiplos splits, não valida a reprodutibilidade ou

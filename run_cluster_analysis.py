@@ -25,8 +25,12 @@ Pré-requisitos e entradas
   - **Períodos e suporte**: restringe os perfis à faixa analítica nominal
     ``[0.1, 2.0]`` s (380 pontos em ``v0005``), exigindo trios ``V``/``H1``/``H2``
     simultaneamente válidos pela máscara esparsa e finitos por estação e período.
+  - **Perfis e ponderação**: constrói os perfis de treino pré-LOF em
+    ``ln(H/V)`` (``spectral_coefs``) e resíduos de sítio ``δS2S`` via OLS contra
+    ``V2_MODEL_NUM_FEATURES``, ponderados em ``sqrt(Delta ln T)`` sem
+    ``MinMaxScaler`` e ajustados com ``KMeans`` (``n_init=50``).
   - **Independência do teste**: Eventos de teste nunca contribuem para os perfis,
-    normalização ou diagnósticos de seleção de ``K``.
+    ponderação, clusterização ou diagnósticos de seleção de ``K``.
 
 Como executar
 -------------
@@ -59,27 +63,18 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score
-from sklearn.preprocessing import MinMaxScaler
 from yellowbrick.cluster import KElbowVisualizer, SilhouetteVisualizer
 
 import config
 from data_preparation import format_preparation_summary, prepare_data
+from psa_v2 import V2_KMEANS_N_INIT, prepare_clustering_matrix
 
 _REPRESENTATION_TITLES: dict[str, str] = {
-    "spectral_coefs": "Spectral Coefficients",
-    "spectral_means": "Three Axis Spectra Means",
-    "spectral_horiz_means": "Horizontal Spectra Means",
-    "spectral_vert_means": "Vertical Spectra Means",
+    "spectral_coefs": "Log Spectral Ratio (H/V)",
+    "spectral_means": "Three Axis Site Residuals (δS2S)",
+    "spectral_horiz_means": "Horizontal Site Residuals (δS2S)",
+    "spectral_vert_means": "Vertical Site Residuals (δS2S)",
 }
-
-
-def _scale_profiles_for_clustering(df_train_mean: pd.DataFrame) -> pd.DataFrame:
-    """Normaliza individualmente o perfil de cada estação e transpõe para amostra × período."""
-    scaler = MinMaxScaler()
-    scaled_values = scaler.fit_transform(df_train_mean)
-    return pd.DataFrame(
-        scaled_values, index=df_train_mean.index, columns=df_train_mean.columns
-    ).T
 
 
 def plot_cluster_metrics(
@@ -93,7 +88,7 @@ def plot_cluster_metrics(
     """Gera e salva o gráfico combinando o Método do Cotovelo e Silhouette Score."""
     resolved_seed = config.RANDOM_STATE if random_state is None else random_state
     ks = list(k_range)
-    df_scaled_t = _scale_profiles_for_clustering(df_train_mean)
+    df_weighted_t = prepare_clustering_matrix(df_train_mean)
 
     inertias: list[float] = []
     silhouette_scores: list[float] = []
@@ -101,22 +96,24 @@ def plot_cluster_metrics(
     best_score = -1.0
 
     for k in ks:
-        kmeans = KMeans(n_clusters=k, random_state=resolved_seed, n_init=10)
-        labels = kmeans.fit_predict(df_scaled_t)
+        kmeans = KMeans(
+            n_clusters=k, random_state=resolved_seed, n_init=V2_KMEANS_N_INIT
+        )
+        labels = kmeans.fit_predict(df_weighted_t)
         inertias.append(float(kmeans.inertia_))
 
-        score = float(silhouette_score(df_scaled_t, labels))
+        score = float(silhouette_score(df_weighted_t, labels))
         silhouette_scores.append(score)
         if score > best_score:
             best_score = score
             best_k = k
 
     fig_dummy, ax_dummy = plt.subplots()
-    km_elbow = KMeans(random_state=resolved_seed, n_init=10)
+    km_elbow = KMeans(random_state=resolved_seed, n_init=V2_KMEANS_N_INIT)
     elbow_vis = KElbowVisualizer(
         km_elbow, k=(min(ks), max(ks) + 1), timings=False, ax=ax_dummy
     )
-    elbow_vis.fit(df_scaled_t)
+    elbow_vis.fit(df_weighted_t)
     elbow_k = elbow_vis.elbow_value_
     plt.close(fig_dummy)
 
@@ -155,7 +152,7 @@ def plot_silhouette_visualizers(
     """Gera o grid de SilhouetteVisualizer apenas sobre os perfis de treino."""
     resolved_seed = config.RANDOM_STATE if random_state is None else random_state
     k_list = list(ks)
-    df_scaled_t = _scale_profiles_for_clustering(df_train_mean)
+    df_weighted_t = prepare_clustering_matrix(df_train_mean)
 
     n_cols = 2
     n_rows = max(1, (len(k_list) + 1) // 2)
@@ -167,12 +164,12 @@ def plot_silhouette_visualizers(
         km = KMeans(
             n_clusters=k,
             init="k-means++",
-            n_init=10,
+            n_init=V2_KMEANS_N_INIT,
             max_iter=300,
             random_state=resolved_seed,
         )
         visualizer = SilhouetteVisualizer(km, colors="yellowbrick", ax=axes_flat[idx])
-        visualizer.fit(df_scaled_t)
+        visualizer.fit(df_weighted_t)
         visualizer.finalize()
 
     for extra_idx in range(len(k_list), len(axes_flat)):

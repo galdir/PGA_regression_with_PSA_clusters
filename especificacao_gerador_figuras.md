@@ -36,21 +36,21 @@ O script deverá conter funções modulares para gerar exatamente as seguintes v
   * **Descrição:** Subplots lado a lado mostrando PSAs de múltiplas ocorrências sísmicas.
   * **Detalhes:** À esquerda, PSAs da estação CALE; à direita, PSAs da estação ACAD. Objetivo: evidenciar a semelhança de formato dos sinais pertencentes à mesma estação independente do evento.
 * **Figura 5: Vetores de Pré-processamento**
-  * **Descrição:** Plot 2x2 mostrando o "sinal médio" ou "vetor de features" extraído para as estações.
-  * **Detalhes:** (a) Razão Espectral; (b) Espectros de Três Eixos; (c) Espectros Horizontais; (d) Espectros Verticais.
+  * **Descrição:** Plot 2x2 mostrando os perfis espectrais de treino em escala logarítmica adimensional (sem `"cm/s²"`).
+  * **Detalhes:** (a) Log Spectral Ratio (H/V) (`ln(H/V)`); (b) Three Axis Site Residuals (`δS2S`, `ln(PSA) Site Residual (δS2S)`); (c) Horizontal Site Residuals (`δS2S`); (d) Vertical Site Residuals (`δS2S`).
 
 ### 4.3. Análise de Clusterização
-* **Figura 6: Avaliação de Silhueta (Three Axis Spectra)**
-  * **Descrição:** Gráficos da pontuação de silhueta (`SilhouetteVisualizer`).
-  * **Detalhes:** Avaliação de Ks (ex: 2 a 5) a partir do método de agrupamento de espectros de três eixos.
-* **Figura 7: Agrupamentos KMeans - Espectros de Três Eixos**
-  * **Descrição:** Sinais agrupados em subplots (um por cluster). Sinais em cinza, média em vermelho.
-* **Figura 8: Agrupamentos KMeans - Razão Espectral**
-  * **Descrição:** Sinais agrupados resultantes dos vetores de Razão Espectral.
-* **Figura 9: Agrupamentos KMeans - Espectros Horizontais**
-  * **Descrição:** Sinais agrupados resultantes dos vetores de Espectros Horizontais.
-* **Figura 10: Agrupamentos KMeans - Espectros Verticais**
-  * **Descrição:** Sinais agrupados resultantes dos vetores de Espectros Verticais.
+* **Figura 6: Avaliação de Silhueta (Three Axis Site Residuals)**
+  * **Descrição:** Gráficos da pontuação de silhueta (`SilhouetteVisualizer`) com `KMeans` (`n_init=50`) sobre a matriz ponderada em $\sqrt{\Delta \ln T}$ sem `MinMaxScaler`.
+  * **Detalhes:** Avaliação de Ks (ex: 2 a 5) a partir dos resíduos de sítio de três eixos.
+* **Figura 7: Agrupamentos KMeans - Resíduos de Sítio de Três Eixos (`δS2S`)**
+  * **Descrição:** Curvas físicas não ponderadas e sem `MinMaxScaler` agrupadas em subplots (um por cluster), com `Period (s)` no eixo X e `δS2S (ln PSA)` no eixo Y. Sinais em cinza, média em vermelho.
+* **Figura 8: Agrupamentos KMeans - Razão Espectral Logarítmica (`ln(H/V)`)**
+  * **Descrição:** Curvas físicas não ponderadas e sem `MinMaxScaler` agrupadas em subplots, com `Period (s)` no eixo X e `ln(H/V)` no eixo Y.
+* **Figura 9: Agrupamentos KMeans - Resíduos de Sítio Horizontais (`δS2S`)**
+  * **Descrição:** Curvas físicas não ponderadas e sem `MinMaxScaler` agrupadas em subplots, com `Period (s)` no eixo X e `δS2S (ln PSA)` no eixo Y.
+* **Figura 10: Agrupamentos KMeans - Resíduos de Sítio Verticais (`δS2S`)**
+  * **Descrição:** Curvas físicas não ponderadas e sem `MinMaxScaler` agrupadas em subplots, com `Period (s)` no eixo X e `δS2S (ln PSA)` no eixo Y.
 
 ### 4.4. Resultados de Modelagem e Regressão
 * **Figura 11: PGA Medido vs Previsto (Baseline / Sem Cluster PSA)**

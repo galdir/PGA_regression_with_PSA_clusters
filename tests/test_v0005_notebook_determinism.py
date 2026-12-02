@@ -197,8 +197,8 @@ def test_notebook_seam2_has_no_legacy_preparation_or_stale_outputs():
     # Identificação clara de saídas históricas e limites metodológicos
     assert "históric" in all_markdown.lower()
     assert "v0005" in all_markdown
-    assert "psa_v2_experiment_context_v4" in all_markdown
-    assert "psa_v2_model_binding_v4" in all_markdown
+    assert "psa_v2_experiment_context_v5" in all_markdown
+    assert "psa_v2_model_binding_v5" in all_markdown
     assert "log(pga)" in all_markdown.lower()
 
     # Sem preparação legada duplicada ou referências antigas

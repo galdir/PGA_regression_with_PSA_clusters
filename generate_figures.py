@@ -19,7 +19,7 @@ Pré-requisitos e entradas
 - Shapefiles do México (``ne_110m_admin_0_countries.shp`` / ``.shx``) para os
   mapas geográficos.
 - Pipelines treinados vinculados ao ``ExperimentContext``
-  (``psa_v2_experiment_context_v3`` e ``psa_v2_model_binding_v3`` via
+  (``psa_v2_experiment_context_v5`` e ``psa_v2_model_binding_v5`` via
   ``.meta.json``) em ``config.TRAINED_PIPELINES_DIR`` para as figuras de
   regressão e simulação (Figuras 11, 12 e 14).
 - **Magnitude e coordenadas**: usa ``gcmt_mw`` como magnitude da análise (com
@@ -71,7 +71,6 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 from sklearn.cluster import KMeans
-from sklearn.preprocessing import MinMaxScaler
 from yellowbrick.cluster import SilhouetteVisualizer
 
 import config
@@ -85,10 +84,12 @@ from main import set_global_seeds
 from psa_v2 import (
     CLUSTER_COL_TO_REP,
     PsaV2Bundle,
+    V2_KMEANS_N_INIT,
     V2_PERIOD_RANGE,
     _prepare_masked_series_arrays,
     _select_analytical_periods,
     apply_cluster_map,
+    prepare_clustering_matrix,
 )
 
 warnings.filterwarnings("ignore", category=FutureWarning)
@@ -352,10 +353,10 @@ def plot_psa_signals(
             y=1.01,
         )
     specs = [
-        ((0, 0), "spectral_coefs", "Dimensionless", "(a) Spectral Ratio (H/V)"),
-        ((0, 1), "spectral_means", "cm/s²", "(b) Three Axis Spectra (V, H1, H2)"),
-        ((1, 0), "spectral_horiz_means", "cm/s²", "(c) Horizontal Spectra (H1, H2)"),
-        ((1, 1), "spectral_vert_means", "cm/s²", "(d) Vertical Spectra (V)"),
+        ((0, 0), "spectral_coefs", "ln(H/V)", "(a) Log Spectral Ratio (H/V)"),
+        ((0, 1), "spectral_means", "ln(PSA) Site Residual (δS2S)", "(b) Three Axis Site Residuals (δS2S)"),
+        ((1, 0), "spectral_horiz_means", "ln(PSA) Site Residual (δS2S)", "(c) Horizontal Site Residuals (δS2S)"),
+        ((1, 1), "spectral_vert_means", "ln(PSA) Site Residual (δS2S)", "(d) Vertical Site Residuals (δS2S)"),
     ]
     for (r_idx, c_idx), rep_key, ylabel, title in specs:
         df_rep = train_means[rep_key]
@@ -369,15 +370,6 @@ def plot_psa_signals(
     plt.tight_layout()
     plt.savefig(out_dir / "fig_05_vetores_pre_processamento.png", dpi=300)
     plt.close()
-
-
-def _scale_profiles_for_clustering(df_profile: pd.DataFrame) -> pd.DataFrame:
-    """Normaliza individualmente o perfil de cada estação e transpõe para amostra × período."""
-    scaler = MinMaxScaler()
-    scaled_values = scaler.fit_transform(df_profile)
-    return pd.DataFrame(
-        scaled_values, index=df_profile.index, columns=df_profile.columns
-    ).T
 
 
 def plot_clustering_results(
@@ -397,7 +389,7 @@ def plot_clustering_results(
         dict(k_values) if k_values is not None else dict(config.OPTIMAL_K_VALUES)
     )
 
-    df_scaled_t = _scale_profiles_for_clustering(train_means["spectral_means"])
+    df_weighted_t = prepare_clustering_matrix(train_means["spectral_means"])
 
     # Figura 6: Avaliação de Silhueta
     fig, ax = plt.subplots(2, 2, figsize=(10, 8))
@@ -405,7 +397,7 @@ def plot_clustering_results(
         km = KMeans(
             n_clusters=k,
             init="k-means++",
-            n_init=10,
+            n_init=V2_KMEANS_N_INIT,
             max_iter=300,
             random_state=resolved_seed,
         )
@@ -413,7 +405,7 @@ def plot_clustering_results(
         visualizer = SilhouetteVisualizer(
             km, colors="yellowbrick", ax=ax[row_idx][col_idx]
         )
-        visualizer.fit(df_scaled_t)
+        visualizer.fit(df_weighted_t)
         ax[row_idx][col_idx].set_title(f"K = {k}")
     plt.tight_layout()
     plt.savefig(out_dir / "fig_06_silhouette_spectral_means.png", dpi=300)
@@ -421,27 +413,48 @@ def plot_clustering_results(
 
     # Figuras 7 a 10: Agrupamentos KMeans (respeitando K configurado)
     mapping = {
-        "spectral_means": ("fig_07_kmeans_spectral_means.png", "Three Axis Spectra (V, H1, H2)"),
-        "spectral_coefs": ("fig_08_kmeans_spectral_coefs.png", "Spectral Ratio (H/V)"),
-        "spectral_horiz_means": ("fig_09_kmeans_spectral_horiz_means.png", "Horizontal Spectra (H1, H2)"),
-        "spectral_vert_means": ("fig_10_kmeans_spectral_vert_means.png", "Vertical Spectra (V)"),
+        "spectral_means": (
+            "fig_07_kmeans_spectral_means.png",
+            "Three Axis Site Residuals (δS2S)",
+            "δS2S (ln PSA)",
+        ),
+        "spectral_coefs": (
+            "fig_08_kmeans_spectral_coefs.png",
+            "Log Spectral Ratio (H/V)",
+            "ln(H/V)",
+        ),
+        "spectral_horiz_means": (
+            "fig_09_kmeans_spectral_horiz_means.png",
+            "Horizontal Site Residuals (δS2S)",
+            "δS2S (ln PSA)",
+        ),
+        "spectral_vert_means": (
+            "fig_10_kmeans_spectral_vert_means.png",
+            "Vertical Site Residuals (δS2S)",
+            "δS2S (ln PSA)",
+        ),
     }
 
-    for key, (filename, title) in mapping.items():
+    for key, (filename, title, ylabel) in mapping.items():
         df_profile = train_means[key]
         k_val = int(resolved_k_values.get(key, config.OPTIMAL_K_VALUES.get(key, 4)))
-        df_profile_scaled_t = _scale_profiles_for_clustering(df_profile)
+        df_profile_weighted_t = prepare_clustering_matrix(df_profile)
 
         if cluster_maps is not None and key in cluster_maps:
             labels = np.array(
-                [int(cluster_maps[key][str(st)]) for st in df_profile_scaled_t.index],
+                [int(cluster_maps[key][str(st)]) for st in df_profile_weighted_t.index],
                 dtype=int,
             )
         else:
-            km = KMeans(n_clusters=k_val, random_state=resolved_seed, n_init=10)
-            labels = km.fit_predict(df_profile_scaled_t)
+            km = KMeans(
+                n_clusters=k_val,
+                random_state=resolved_seed,
+                n_init=V2_KMEANS_N_INIT,
+            )
+            labels = km.fit_predict(df_profile_weighted_t)
 
-        profile_values = df_profile_scaled_t.to_numpy()
+        periods = df_profile.index.to_numpy(dtype=float)
+        profile_values = df_profile.T.to_numpy(dtype=float)
         fig, axs = plt.subplots(1, k_val, figsize=(3 * k_val, 3), sharey=True)
         axs_list = [axs] if k_val == 1 else list(axs)
         fig.suptitle(f"KMeans Clustering (Train) - {title}", y=1.05)
@@ -453,14 +466,17 @@ def plot_clustering_results(
                 if labels[idx] == label
             ]
             for sig in cluster_signals:
-                axs_list[label].plot(sig, c="gray", alpha=0.4)
+                axs_list[label].plot(periods, sig, c="gray", alpha=0.4)
             if cluster_signals:
                 axs_list[label].plot(
+                    periods,
                     np.average(np.vstack(cluster_signals), axis=0),
                     c="red",
                     linewidth=2,
                 )
+            axs_list[label].set_xlabel("Period (s)")
             axs_list[label].set_title(f"Cluster {label}")
+        axs_list[0].set_ylabel(ylabel)
 
         plt.tight_layout()
         plt.savefig(out_dir / filename, dpi=300, bbox_inches="tight")
