@@ -19,8 +19,8 @@ Todos os consumidores mantidos (`main.py`, `run_tuning.py`, `generate_figures.py
 * Categorização (Binning) de variáveis contínuas (`gcmt_mw` com limites `6.08`, `6.5` e `7.2`, Distância Epicentral, Profundidade, PGA).
 
 ### 3.2. Separação Treino / Teste em Estações Conhecidas (Data Split)
-* **Protocolo**: `known_stations_mw_stratified_v2`, agrupando Eventos indivisíveis por `seismic_id`, preservando estações conhecidas e estratificando por `gcmt_mw` antes do LOF (sem exigir 13 Eventos fixos; `test_event_count` é rejeitado).
-* **Guia canônico**: Consulte `data_preparation.py` (e o ADR 0004) para os limites dos quatro estratos, os seis critérios lexicográficos sobre `config.V2_TARGET_TEST_RATIO = 0.2` (`1/5`), a certificação via `scipy.optimize.milp` e o desempate determinístico com `PCG64(config.RANDOM_STATE)`.
+* **Protocolo**: `known_stations_mw_stratified_v3` (versão `3.0`), agrupando Eventos indivisíveis por `seismic_id`, preservando estações conhecidas, estratificando por `gcmt_mw` antes do LOF (sem exigir 13 Eventos fixos; `test_event_count` é rejeitado) e exigindo ao menos um Evento com $M_{\min}$ e ao menos um Evento com $M_{\max}$ globais de `gcmt_mw` em `train_pre_lof_df` (`magnitude_envelope` e `test_mw_within_train_envelope`).
+* **Guia canônico**: Consulte `data_preparation.py` (e o ADR 0004) para os limites dos quatro estratos, a política de cobertura de extremos de `gcmt_mw`, os seis critérios lexicográficos sobre `config.V2_TARGET_TEST_RATIO = 0.2` (`1/5`), a certificação via `scipy.optimize.milp` e o desempate determinístico com `PCG64(config.RANDOM_STATE)`.
 
 ### 3.3. Tratamento de Outliers (LOF)
 * **Algoritmo**: Local Outlier Factor (LOF) com 200 vizinhos (`config.V2_LOF_N_NEIGHBORS = 200`) e contaminação de `0.001` sobre `config.V2_OUTLIER_FEATURES` (usando `gcmt_mw`).
@@ -46,7 +46,7 @@ Os perfis espectrais são construídos exclusivamente a partir dos `record_id` e
    * Produz um único mapa `station_key -> cluster_id` por representação, aplicado a `train_df` e `test_df`. Estação sem rótulo no mapa de treino gera erro explícito (sem consultar PSA de teste).
 
 ## 4. Persistência, Avaliação e Limites Metodológicos
-* `ExperimentContext` (`experiment_context.json`, `support_counts.csv`, `profile_<rep>.csv`) registra hashes dos 7 insumos, configuração, grade, IDs do split, política de histórico e mapas vinculados.
-* Os pipelines são salvos localmente (`.joblib` / `.keras`) com vínculo `.meta.json` (`save_pipelines` / `load_pipelines`), rejeitando artefatos legados incompatíveis (como os resultados históricos em `./paper_1_results_revised/`).
-* **Limites metodológicos**: O split externo avalia novos Eventos em estações conhecidas por meio de uma **única partição** estratificada (não demonstra generalização para estações nunca observadas nem estabilidade entre splits); a validação interna por fold de tuning e o pré-processamento interno da DNN permanecem separados desta etapa. Consulte o guia canônico em `data_preparation.py`.
+* `ExperimentContext` (`experiment_context.json` sob esquema `psa_v2_experiment_context_v3`, `support_counts.csv`, `profile_<rep>.csv`) registra hashes dos 7 insumos, configuração, grade, IDs do split, `magnitude_envelope`, `invariants` (`test_mw_within_train_envelope`), política de histórico e mapas vinculados.
+* Os pipelines são salvos localmente (`.joblib` / `.keras`) com vínculo `.meta.json` sob esquema `psa_v2_model_binding_v3` (`save_pipelines` / `load_pipelines`, incluindo `magnitude_envelope_policy` e `train_pre_lof_mw_range`), rejeitando artefatos legados ou de protocolos anteriores (`v1`/`v2`, como os resultados históricos em `./paper_1_results_revised/`).
+* **Limites metodológicos**: O split externo avalia novos Eventos em estações conhecidas dentro da faixa de `gcmt_mw` coberta pelo treino pré-LOF (**escopo de interpolação em magnitude**: não avalia extrapolação fora dessa faixa) por meio de uma **única partição** estratificada (não demonstra generalização para estações nunca observadas nem estabilidade entre splits); a validação interna por fold de tuning e o pré-processamento interno da DNN permanecem separados desta etapa. Consulte o guia canônico em `data_preparation.py`.
 * **Reprodutibilidade**: Seeds fixadas globalmente (`config.RANDOM_STATE = 42`) e verificadas por `python test_determinism.py`.

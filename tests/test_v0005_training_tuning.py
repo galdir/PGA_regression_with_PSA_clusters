@@ -18,15 +18,15 @@ def _make_training_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
     """Cria publicação controlada com magnitude original != gcmt_mw e 4 estratos."""
     periods = [0.1, 0.5, 1.0, 2.0]
     pga_rows = [
-        # Estrato 1: Mw <= 6.08 (EV2 é forçado ao treino por ser o único com STA4)
-        _make_pga_row("EV1/STA1_01", "EV1", "STA1", "STA1_01", pga=10.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=5.8),
-        _make_pga_row("EV1/STA2_01", "EV1", "STA2", "STA2_01", pga=11.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=5.8),
-        _make_pga_row("EV1/STA3_01", "EV1", "STA3", "STA3_01", pga=12.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=5.8),
-        _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", pga=13.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0),
-        _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", pga=14.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0),
+        # Estrato 1: Mw <= 6.08 (EV2 é forçado ao treino por ser o único com STA4 e M_min=5.8)
+        _make_pga_row("EV1/STA1_01", "EV1", "STA1", "STA1_01", pga=10.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.0),
+        _make_pga_row("EV1/STA2_01", "EV1", "STA2", "STA2_01", pga=11.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.0),
+        _make_pga_row("EV1/STA3_01", "EV1", "STA3", "STA3_01", pga=12.0, magnitude=5.5, magnitude_type="Ms", gcmt_mw=6.0),
+        _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", pga=13.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=5.8),
+        _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", pga=14.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=5.8),
         # Outlier extremo em PGA para ser removido pelo LOF sem sair do histórico pré-LOF
-        _make_pga_row("EV2/STA3_01", "EV2", "STA3", "STA3_01", pga=5000.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0),
-        _make_pga_row("EV2/STA4_01", "EV2", "STA4", "STA4_01", pga=14.5, magnitude=5.6, magnitude_type="Ms", gcmt_mw=6.0),
+        _make_pga_row("EV2/STA3_01", "EV2", "STA3", "STA3_01", pga=5000.0, magnitude=5.6, magnitude_type="Ms", gcmt_mw=5.8),
+        _make_pga_row("EV2/STA4_01", "EV2", "STA4", "STA4_01", pga=14.5, magnitude=5.6, magnitude_type="Ms", gcmt_mw=5.8),
         # Estrato 2: 6.08 < Mw <= 6.5
         _make_pga_row("EV3/STA1_01", "EV3", "STA1", "STA1_01", pga=15.0, magnitude=5.7, magnitude_type="Ms", gcmt_mw=6.3),
         _make_pga_row("EV3/STA2_01", "EV3", "STA2", "STA2_01", pga=16.0, magnitude=5.7, magnitude_type="Ms", gcmt_mw=6.3),
@@ -87,7 +87,7 @@ def _make_training_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
 
 def _assert_protocol_summary_stdout(stdout: str) -> None:
     """Confere que o resumo impresso expõe protocolo, objetivos, LOF e estratos."""
-    assert "known_stations_mw_stratified_v2" in stdout
+    assert "known_stations_mw_stratified_v3" in stdout
     assert "Pré-LOF" in stdout or "pré-LOF" in stdout
     assert "Pós-LOF" in stdout or "pós-LOF" in stdout
     assert "max_record_stratum_dev" in stdout

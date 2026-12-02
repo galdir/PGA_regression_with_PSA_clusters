@@ -13,13 +13,18 @@ Pré-requisitos e entradas
   publicação PSA v2 (padrão: ``config.DEFAULT_PSA_V2_DIR`` = ``publicacoes_psa/v0005``).
 - Os dados são preparados exclusivamente via ``data_preparation.prepare_data(use_v2=True, ...)``,
   seguindo o protocolo estratificado por ``gcmt_mw`` em estações conhecidas
-  (``known_stations_mw_stratified_v2``, com ``seismic_id`` como identidade de
-  Evento/grupo e perfis/clusters calculados apenas com o histórico de treino
-  pré-LOF). Consulte o guia canônico em ``data_preparation.py`` (e o ADR 0004)
-  para detalhes do protocolo, restrições e critérios lexicográficos.
+  (``known_stations_mw_stratified_v3``, com ``seismic_id`` como identidade de
+  Evento/grupo, cobertura dos extremos globais de ``gcmt_mw`` no treino pré-LOF
+  em escopo de interpolação em magnitude — sem avaliar extrapolação fora dessa
+  faixa nem estabilidade entre múltiplos splits — e perfis/clusters calculados
+  apenas com o histórico de treino pré-LOF). Consulte o guia canônico em
+  ``data_preparation.py`` (e o ADR 0004) para detalhes do protocolo, restrições
+  e critérios lexicográficos.
 - Os caminhos de salvamento e carregamento vinculam os modelos ao
-  ``ExperimentContext`` (``.meta.json``) e rejeitam artefatos antigos ou
-  incompatíveis gerados sob outro experimento, protocolo, magnitude ou split.
+  ``ExperimentContext`` (esquemas ``psa_v2_experiment_context_v3`` e
+  ``psa_v2_model_binding_v3`` em ``.meta.json``) e rejeitam artefatos antigos
+  (``v1``/``v2``) ou incompatíveis gerados sob outro experimento, protocolo,
+  magnitude ou split.
 
 Como executar
 -------------

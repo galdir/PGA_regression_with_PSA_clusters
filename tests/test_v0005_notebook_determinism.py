@@ -98,9 +98,9 @@ def test_determinism_seam1_passes_for_equivalent_v2_runs(
     )
     assert result["status"] == "passed"
     assert result["publication_version"] == "v0005"
-    assert result["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert result["protocol_id"] == "known_stations_mw_stratified_v3"
     stdout = capsys.readouterr().out
-    assert "known_stations_mw_stratified_v2" in stdout
+    assert "known_stations_mw_stratified_v3" in stdout
 
 
 def test_determinism_seam1_propagates_failure_on_divergence_and_nonzero_exit(
@@ -285,7 +285,7 @@ def test_notebook_seam2_executes_preparation_and_context_with_surrogate_training
     df_test = namespace["df_test"]
 
     assert prepared.diagnostics["publication_version"] == "v0005"
-    assert prepared.split_info["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert prepared.split_info["protocol_id"] == "known_stations_mw_stratified_v3"
     expected_prepared = prepare_data(
         cluster_col="all",
         pga_path=pga_path,
@@ -299,7 +299,7 @@ def test_notebook_seam2_executes_preparation_and_context_with_surrogate_training
         == expected_prepared.train_pre_lof_df["record_id"].tolist()
     )
     stdout = capsys.readouterr().out
-    assert "known_stations_mw_stratified_v2" in stdout
+    assert "known_stations_mw_stratified_v3" in stdout
     assert set(df_train_clean["seismic_id"]).isdisjoint(set(df_test["seismic_id"]))
     assert loaded_context.context_hash == namespace["experiment_context"].context_hash
     assert "V2_MODEL_NUM_FEATURES" in dir(namespace["config"])

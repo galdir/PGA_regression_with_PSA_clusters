@@ -86,15 +86,33 @@ def test_v0005_snapshot_integrated_preparation_counts_split_profiles_and_hashes(
     assert len(prepared.exclusions_df) == 1687 - 1647
     assert {"record_id", "reasons", "fields"}.issubset(prepared.exclusions_df.columns)
 
-    # 3. Split estratificado por Mw GCMT (sem exigir 13 eventos fixos)
+    # 3. Split estratificado por Mw GCMT com cobertura de extremos (v3)
     split_info = prepared.split_info
     assert split_info is not None
-    assert split_info["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert split_info["protocol_id"] == "known_stations_mw_stratified_v3"
+    assert split_info["protocol_version"] == "3.0"
     assert split_info["target_test_ratio_rational"] == {
         "numerator": 1,
         "denominator": 5,
         "text": "1/5",
     }
+
+    envelope = split_info["magnitude_envelope"]
+    assert envelope["policy"] == "at_least_one_min_and_max_in_train"
+    assert envelope["magnitude_column"] == "gcmt_mw"
+    assert envelope["eligible_min_mw"] == 5.6
+    assert envelope["eligible_max_mw"] == 8.2
+    assert envelope["min_event_ids"] == ["20010109014614A"]
+    assert envelope["max_event_ids"] == ["20170908044917A"]
+    assert envelope["train_pre_lof_min_mw"] == 5.6
+    assert envelope["train_pre_lof_max_mw"] == 8.2
+    assert envelope["test_min_mw"] == 5.9
+    assert envelope["test_max_mw"] == 7.7
+    assert split_info["invariants"]["test_mw_within_train_envelope"] is True
+    assert split_info["invariants"]["all_passed"] is True
+    train_pre_lof_events = set(prepared.train_pre_lof_df["seismic_id"].astype(str))
+    assert "20010109014614A" in train_pre_lof_events
+    assert "20170908044917A" in train_pre_lof_events
 
     expected_eligible_by_stratum = {
         "mw_le_6_08": 328,
@@ -124,6 +142,9 @@ def test_v0005_snapshot_integrated_preparation_counts_split_profiles_and_hashes(
 
     assert counts["test_records"] == 330
     assert counts["train_pre_lof_records"] == 1317
+    assert counts["test_events"] == 15
+    assert counts["train_events"] == 57
+    assert strata_diag["mw_gt_7_2"]["test"]["events"] == 3
     assert counts["test_events"] == len(split_info["test_event_ids"])
     assert counts["train_events"] == len(split_info["train_event_ids"])
     assert counts["test_events"] + counts["train_events"] == 72
@@ -177,10 +198,14 @@ def test_v0005_snapshot_integrated_preparation_counts_split_profiles_and_hashes(
     ctx_dir = tmp_path / "v0005_context"
     save_experiment_context(prepared, ctx_dir)
     loaded_ctx = load_experiment_context(ctx_dir)
+    assert loaded_ctx.schema_version == "psa_v2_experiment_context_v3"
     assert loaded_ctx.publication_version == "v0005"
     assert loaded_ctx.analysis_magnitude_column == "gcmt_mw"
     reloaded_split_info = loaded_ctx.split["split_info"]
-    assert reloaded_split_info["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert reloaded_split_info["protocol_id"] == "known_stations_mw_stratified_v3"
+    assert reloaded_split_info["protocol_version"] == "3.0"
+    assert reloaded_split_info["magnitude_envelope"] == split_info["magnitude_envelope"]
+    assert reloaded_split_info["invariants"] == split_info["invariants"]
     assert (
         reloaded_split_info["target_test_ratio_rational"]
         == split_info["target_test_ratio_rational"]
@@ -275,7 +300,7 @@ def test_maintained_consumers_prepare_v0005_without_legacy_csvs(
     )
     assert seen_main["n_test"] == 330
     assert main_res["prepared"].diagnostics["publication_version"] == "v0005"
-    assert main_res["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert main_res["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v3"
 
     # 3. run_tuning.py: preparação v0005 sem otimização completa
     from types import SimpleNamespace
@@ -302,7 +327,7 @@ def test_maintained_consumers_prepare_v0005_without_legacy_csvs(
     assert seen_tuning["called"] is True
     assert seen_tuning["groups_name"] == "seismic_id"
     assert tuning_res["prepared"].diagnostics["publication_version"] == "v0005"
-    assert tuning_res["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert tuning_res["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v3"
 
     # 4. run_cluster_analysis.py: preparação v0005 sem gerar imagens reais
     cluster_analysis_result = run_cluster_analysis.run_cluster_analysis_flow(
@@ -315,7 +340,7 @@ def test_maintained_consumers_prepare_v0005_without_legacy_csvs(
     assert cluster_analysis_result["prepared"].diagnostics["publication_version"] == "v0005"
     assert (
         cluster_analysis_result["prepared"].split_info["protocol_id"]
-        == "known_stations_mw_stratified_v2"
+        == "known_stations_mw_stratified_v3"
     )
     assert len(cluster_analysis_result["prepared"].support_counts) == 380
 
@@ -335,7 +360,7 @@ def test_maintained_consumers_prepare_v0005_without_legacy_csvs(
         },
     )
     assert fig_res["prepared"].diagnostics["publication_version"] == "v0005"
-    assert fig_res["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert fig_res["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v3"
 
     # 6. main.ipynb: contrato v0005 sem CSVs legados
     nb = json.loads((REPO_ROOT / "main.ipynb").read_text(encoding="utf-8"))
@@ -349,13 +374,15 @@ def test_maintained_consumers_prepare_v0005_without_legacy_csvs(
 
 
 def test_historical_monolith_and_docs_aligned():
-    """Monólito está marcado como histórico e docs compartilham o mesmo contrato v0005."""
+    """Monólito está marcado como histórico e docs compartilham o contrato v3 vigente."""
     monolith = (
         REPO_ROOT / "peak_ground_acceleration_regression_with_psa_clusters_pre_split.py"
     ).read_text(encoding="utf-8")
     assert "HISTÓRICO" in monolith
     assert "não prometem reprodução" in " ".join(monolith.split())
 
+    readme_doc = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    prep_doc = (REPO_ROOT / "data_preparation.py").read_text(encoding="utf-8")
     arch_doc = (REPO_ROOT / "especificacao_arquitetura_pipeline.md").read_text(
         encoding="utf-8"
     )
@@ -363,8 +390,42 @@ def test_historical_monolith_and_docs_aligned():
     fig_doc = (REPO_ROOT / "especificacao_gerador_figuras.md").read_text(
         encoding="utf-8"
     )
+    adr_doc = (
+        REPO_ROOT / "docs" / "adr" / "0004-avaliar-distribuicao-representativa-de-magnitude.md"
+    ).read_text(encoding="utf-8")
+    notebook_text = (REPO_ROOT / "main.ipynb").read_text(encoding="utf-8")
 
     for doc in (arch_doc, model_doc, fig_doc):
         assert "v0005" in doc
         assert "gcmt_mw" in doc
         assert "seismic_id" in doc
+
+    for doc in (readme_doc, prep_doc, arch_doc, model_doc, adr_doc, notebook_text):
+        assert "known_stations_mw_stratified_v3" in doc
+
+    for doc in (readme_doc, prep_doc, arch_doc, adr_doc, notebook_text):
+        assert "psa_v2_experiment_context_v3" in doc
+        assert "psa_v2_model_binding_v3" in doc
+
+
+def test_existing_v2_scientific_results_preserved_readonly_and_rejected():
+    """Artefatos v2 existentes permanecem intactos no disco e são rejeitados com ValueError."""
+    from evaluation import load_pipelines
+
+    results_root = REPO_ROOT / "paper_1_results_revised"
+    context_dir = results_root / "experiment_context"
+    pipelines_dir = results_root / "trained_pipelines"
+    tracked_files = sorted(
+        p for p in [*context_dir.rglob("*"), *pipelines_dir.rglob("*")] if p.is_file()
+    )
+    assert tracked_files, "Esperava artefatos v2 existentes em paper_1_results_revised/"
+    hashes_before = {str(p): _sha256(p) for p in tracked_files}
+
+    with pytest.raises(ValueError, match="psa_v2_experiment_context_v2|incompatível|v3"):
+        load_experiment_context(context_dir)
+
+    with pytest.raises(ValueError, match="psa_v2_model_binding_v2|incompatível|v3"):
+        load_pipelines(pipelines_dir, require_binding=True)
+
+    hashes_after = {str(p): _sha256(p) for p in tracked_files}
+    assert hashes_before == hashes_after

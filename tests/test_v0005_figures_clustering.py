@@ -48,7 +48,7 @@ def _make_cluster_analysis_fixture(
     spectra: dict[str, list[float]] = {}
     for r in pga_rows:
         rid = r["record_id"]
-        scale = test_spectra_scale if r["seismic_id"] in {"EV1", "EV3", "EV6", "EV8"} else 1.0
+        scale = test_spectra_scale if r["seismic_id"] in {"EV2", "EV3", "EV6", "EV7"} else 1.0
         if r["station_key"] == "STA1":
             spectra[f"{rid}::V"] = [0.5 * scale, 1.0 * scale, 2.0 * scale, 4.0 * scale, 8.0 * scale, 9.0 * scale]
             spectra[f"{rid}::H1"] = [1.0 * scale, 2.0 * scale, 4.0 * scale, 8.0 * scale, 16.0 * scale, 18.0 * scale]
@@ -142,13 +142,13 @@ def test_cluster_analysis_seam1_uses_training_profiles_and_preserves_config(
         use_v2=True,
         prep_config=cfg,
     )
-    assert res_a["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert res_a["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v3"
     assert (
         res_a["prepared"].train_pre_lof_df["record_id"].tolist()
         == expected_prepared.train_pre_lof_df["record_id"].tolist()
     )
     stdout = capsys.readouterr().out
-    assert "known_stations_mw_stratified_v2" in stdout
+    assert "known_stations_mw_stratified_v3" in stdout
 
     assert dict(config.OPTIMAL_K_VALUES) == configured_before
     assert res_a["configured_k_values"] == dict(config.OPTIMAL_K_VALUES)
@@ -200,7 +200,7 @@ def _make_figures_fixture(
     spectra: dict[str, list[float]] = {}
     for r in pga_rows:
         rid = r["record_id"]
-        scale = test_spectra_scale if r["seismic_id"] in {"EV1", "EV3", "EV6", "EV8"} else 1.0
+        scale = test_spectra_scale if r["seismic_id"] in {"EV2", "EV3", "EV6", "EV7"} else 1.0
         if r["station_key"] == "CALE":
             spectra[f"{rid}::V"] = [0.5 * scale, 1.0 * scale, 2.0 * scale, 4.0 * scale, 8.0 * scale, 9.0 * scale]
             spectra[f"{rid}::H1"] = [1.0 * scale, 2.0 * scale, 4.0 * scale, 8.0 * scale, 16.0 * scale, 18.0 * scale]
@@ -306,7 +306,7 @@ def test_figures_seam2_passes_v2_data_series_coordinates_magnitude_and_profiles(
 
     cap_a = run_with_capture(pga_path_a, psa_dir_a, tmp_path / "out_a")
     stdout = capsys.readouterr().out
-    assert "known_stations_mw_stratified_v2" in stdout
+    assert "known_stations_mw_stratified_v3" in stdout
 
     expected_prepared = prepare_data(
         cluster_col="all",
@@ -316,7 +316,7 @@ def test_figures_seam2_passes_v2_data_series_coordinates_magnitude_and_profiles(
         use_v2=True,
         prep_config=cfg,
     )
-    assert cap_a["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert cap_a["prepared"].split_info["protocol_id"] == "known_stations_mw_stratified_v3"
     assert (
         cap_a["prepared"].train_pre_lof_df["record_id"].tolist()
         == expected_prepared.train_pre_lof_df["record_id"].tolist()

@@ -73,22 +73,27 @@ Saída e efeitos observáveis
   ``prep_config={"run_clusters": True}`` é solicitado, expõe também
   ``profiles``, ``support_counts``, ``cluster_maps`` e
   ``diagnostics["clustering"]``.
-- O split agrupa Eventos indivisíveis por ``seismic_id`` e estratifica a
-  população elegível pré-LOF pela Magnitude da análise (``gcmt_mw``) em quatro
-  Estratos fixos: ``<= 6,08``, ``(6,08, 6,5]``, ``(6,5, 7,2]`` e ``> 7,2``.
-  Exige ao menos um Evento por estrato em cada partição e estações do teste
-  contidas nas estações do treino pré-LOF. Minimiza em ordem lexicográfica seis
-  critérios de desvio absoluto para ``target_test_ratio`` (racional decimal
-  canônico, padrão ``0,2`` = ``1/5``): maior desvio, soma dos desvios e desvio
-  total de Registros por/entre estratos, seguidos dos três equivalentes para
-  Eventos, com certificação por granularidade inteira exata. O desempate
-  ordena ``seismic_id`` lexicograficamente, permuta com
-  ``numpy.random.PCG64(random_state)`` (padrão ``42``) e prefere treino quando
-  todos os seis ótimos são preservados. A quantidade de Eventos de teste decorre
-  da otimização; informar ``test_event_count`` na configuração v2 levanta
-  ``ValueError`` (inclusive com ``run_split=False`` ou valor nulo). O LOF atua
-  apenas sobre ``train_df``, sem refazer o split nem alterar
-  ``train_pre_lof_df`` ou ``test_df``.
+- O split (protocolo ``known_stations_mw_stratified_v3``, versão ``3.0``) agrupa
+  Eventos indivisíveis por ``seismic_id`` e estratifica a população elegível
+  pré-LOF pela Magnitude da análise (``gcmt_mw``) em quatro Estratos fixos:
+  ``<= 6,08``, ``(6,08, 6,5]``, ``(6,5, 7,2]`` e ``> 7,2``. Exige ao menos um
+  Evento por estrato em cada partição, estações do teste contidas nas estações
+  do treino pré-LOF e **cobertura dos extremos globais de ``gcmt_mw`` no
+  treino pré-LOF** (ao menos um Evento com ``M_min`` e ao menos um Evento com
+  ``M_max`` em ``train_pre_lof_df``, registrados em
+  ``split_info["magnitude_envelope"]`` e verificados por
+  ``split_info["invariants"]["test_mw_within_train_envelope"]``). Minimiza em
+  ordem lexicográfica seis critérios de desvio absoluto para
+  ``target_test_ratio`` (racional decimal canônico, padrão ``0,2`` = ``1/5``):
+  maior desvio, soma dos desvios e desvio total de Registros por/entre
+  estratos, seguidos dos três equivalentes para Eventos, com certificação por
+  granularidade inteira exata. O desempate ordena ``seismic_id``
+  lexicograficamente, permuta com ``numpy.random.PCG64(random_state)`` (padrão
+  ``42``) e prefere treino quando todos os seis ótimos são preservados. A
+  quantidade de Eventos de teste decorre da otimização; informar
+  ``test_event_count`` na configuração v2 levanta ``ValueError`` (inclusive com
+  ``run_split=False`` ou valor nulo). O LOF atua apenas sobre ``train_df``, sem
+  refazer o split nem alterar ``train_pre_lof_df`` ou ``test_df``.
 - **Política de máscara e histórico pré-LOF**: os perfis espectrais usam apenas
   os ``record_id`` elegíveis de ``train_pre_lof_df`` na faixa nominal inclusiva
   de ``0,1`` a ``2,0`` s (380 pontos em ``v0005``, sem interpolação). Em cada
@@ -106,7 +111,9 @@ Política de contrato, limites e falhas
   e ``main.ipynb``) utilizam exclusivamente o contrato ``v0005``. Os dois CSVs
   PSA legados foram removidos e não há fallback silencioso.
 - **Limite metodológico do split e dos clusters**: a divisão avalia novos
-  Eventos em estações conhecidas (com histórico no treino) por meio de uma
+  Eventos em estações conhecidas (com histórico no treino) dentro da faixa de
+  ``gcmt_mw`` observada no treino pré-LOF (**escopo de interpolação em
+  magnitude**: não avalia extrapolação fora dessa faixa) por meio de uma
   **única partição** estratificada; não demonstra generalização para estações
   nunca observadas, **não demonstra estabilidade entre diferentes splits** e não
   altera a validação interna por fold de tuning nem o pré-processamento da DNN.
@@ -119,32 +126,38 @@ Política de contrato, limites e falhas
   duplicada, inconsistência entre ``NaN`` e ``psa_invalid_periods.csv``,
   conflito de identidade ou mistura/contradição de ``gcmt_mw`` no mesmo
   ``seismic_id``, amostra elegível vazia, parâmetros inválidos ou entrada
-  inviável para o split levantam ``FileNotFoundError`` ou ``ValueError`` sem
-  relaxar cobertura nem reduzir Eventos de teste.
+  inviável para o split (incluindo conflito entre cobertura de extremos de
+  ``gcmt_mw``, estações conhecidas e estratos completos) levantam
+  ``FileNotFoundError`` ou ``ValueError`` sem relaxar cobertura nem reduzir
+  Eventos de teste.
 - Indisponibilidade de ``scipy.optimize.milp``, falha operacional do solver ou
   ausência de comprovação do ótimo global levantam ``RuntimeError``.
 - **Persistência, rastreabilidade e vínculo de modelos**:
   ``save_experiment_context`` grava ``experiment_context.json`` (esquema
-  ``psa_v2_experiment_context_v2``, ``context_hash``, publicação, ``gcmt_mw``,
+  ``psa_v2_experiment_context_v3``, ``context_hash``, publicação, ``gcmt_mw``,
   hashes dos 7 insumos, configuração sem ``test_event_count``, grade, política de
-  histórico, split pré/pós-LOF com protocolo ``known_stations_mw_stratified_v2``,
-  estratos com limites e fechamento, alvo racional normalizado, semente,
-  hierarquia, política de desempate, controles numéricos, seis objetivos,
-  evidências de certificação e metadados por representação com ``K`` e semente),
-  ``support_counts.csv`` e ``profile_<representacao>.csv``. ``load_experiment_context``
-  verifica integridade por ``context_hash`` e rejeita contextos anteriores
-  (``psa_v2_experiment_context_v1``), ``test_event_count`` ou metadados
-  adulterados com ``ValueError``, sem migração silenciosa.
+  histórico, split pré/pós-LOF com protocolo ``known_stations_mw_stratified_v3``
+  e versão ``3.0``, ``magnitude_envelope``, ``invariants`` com
+  ``test_mw_within_train_envelope``, estratos com limites e fechamento, alvo
+  racional normalizado, semente, hierarquia, política de desempate, controles
+  numéricos, seis objetivos, evidências de certificação e metadados por
+  representação com ``K`` e semente), ``support_counts.csv`` e
+  ``profile_<representacao>.csv``. ``load_experiment_context`` verifica
+  integridade por ``context_hash`` e rejeita contextos anteriores
+  (``psa_v2_experiment_context_v1`` e ``psa_v2_experiment_context_v2``),
+  ``test_event_count`` ou metadados adulterados (inclusive quando
+  ``context_hash`` é recalculado) com ``ValueError``, sem migração silenciosa.
   ``trace_contributing_records`` valida os hashes do ``PsaV2Bundle`` e rastreia
   ``record_id`` contribuintes apenas do treino pré-LOF.
   ``assign_clusters_from_context`` atribui rótulos a estações conhecidas sem
   exigir PSA e falha com ``ValueError`` para estação desconhecida.
   ``save_pipelines`` / ``load_pipelines`` (``evaluation.py``) vinculam modelos via
-  ``.meta.json`` (esquema ``psa_v2_model_binding_v2`` com identidade e
-  parâmetros do protocolo de split) e rejeitam artefatos de protocolos
-  anteriores (``psa_v2_model_binding_v1``), vínculos incompatíveis ou produtos
-  históricos sem vínculo (como os artefatos legados em
-  ``paper_1_results_revised/``) com orientação explícita.
+  ``.meta.json`` (esquema ``psa_v2_model_binding_v3`` com identidade,
+  parâmetros do protocolo de split, ``magnitude_envelope_policy`` e
+  ``train_pre_lof_mw_range``) e rejeitam artefatos de protocolos anteriores
+  (``psa_v2_model_binding_v1`` e ``psa_v2_model_binding_v2``), vínculos
+  incompatíveis ou produtos históricos sem vínculo (como os artefatos legados
+  em ``paper_1_results_revised/``) com orientação explícita.
 """
 
 from __future__ import annotations

@@ -6,9 +6,11 @@ Gerar as 14 figuras de análise do projeto consumindo exclusivamente a preparaç
 compartilhada ``data_preparation.prepare_data(use_v2=True, cluster_col="all")``
 e os vínculos explícitos do contrato PSA v2 (``publicacoes_psa/v0005`` por padrão),
 seguindo o protocolo estratificado por ``gcmt_mw`` em estações conhecidas
-(``known_stations_mw_stratified_v2``, com ``seismic_id`` como identidade de
-Evento/grupo; consulte o guia canônico em ``data_preparation.py``), sem
-depender do contrato PSA legado nem recalcular clusters com PSA de teste.
+(``known_stations_mw_stratified_v3``, com ``seismic_id`` como identidade de
+Evento/grupo, cobertura dos extremos globais de ``gcmt_mw`` no treino pré-LOF
+em escopo de interpolação em magnitude; consulte o guia canônico em
+``data_preparation.py``), sem depender do contrato PSA legado nem recalcular
+clusters com PSA de teste.
 
 Pré-requisitos e entradas
 -------------------------
@@ -16,9 +18,10 @@ Pré-requisitos e entradas
   publicação PSA v2 (padrão: ``config.DEFAULT_PSA_V2_DIR`` = ``publicacoes_psa/v0005``).
 - Shapefiles do México (``ne_110m_admin_0_countries.shp`` / ``.shx``) para os
   mapas geográficos.
-- Pipelines treinados vinculados ao ``ExperimentContext`` (``.meta.json``) em
-  ``config.TRAINED_PIPELINES_DIR`` para as figuras de regressão e simulação
-  (Figuras 11, 12 e 14).
+- Pipelines treinados vinculados ao ``ExperimentContext``
+  (``psa_v2_experiment_context_v3`` e ``psa_v2_model_binding_v3`` via
+  ``.meta.json``) em ``config.TRAINED_PIPELINES_DIR`` para as figuras de
+  regressão e simulação (Figuras 11, 12 e 14).
 - **Magnitude e coordenadas**: usa ``gcmt_mw`` como magnitude da análise (com
   rótulos indicando ``Mw GCMT``) e distingue coordenadas epicentrais do catálogo
   (``latitude``, ``longitude``) das coordenadas da estação

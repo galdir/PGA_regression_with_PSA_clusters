@@ -13,8 +13,10 @@ Pré-requisitos e entradas
   publicação PSA v2 (padrão: ``config.DEFAULT_PSA_V2_DIR`` = ``publicacoes_psa/v0005``).
 - Os dados são preparados exclusivamente via ``data_preparation.prepare_data(use_v2=True, cluster_col="all")``,
   seguindo o protocolo estratificado por ``gcmt_mw`` em estações conhecidas
-  (``known_stations_mw_stratified_v2``, com ``seismic_id`` como identidade de
-  Evento/grupo; consulte o guia canônico em ``data_preparation.py``):
+  (``known_stations_mw_stratified_v3``, com ``seismic_id`` como identidade de
+  Evento/grupo e cobertura dos extremos globais de ``gcmt_mw`` no treino
+  pré-LOF em escopo de interpolação em magnitude; consulte o guia canônico em
+  ``data_preparation.py``):
   - **Magnitude**: usa ``gcmt_mw`` como magnitude da análise, preservando
     ``magnitude`` e ``magnitude_type`` originais como metadados.
   - **Componentes**: utiliza os papéis ``V``, ``H1`` e ``H2`` vinculados via

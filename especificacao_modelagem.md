@@ -41,7 +41,7 @@ O ajuste de hiperparâmetros foi implementado de forma a proteger contra vazamen
 * **XGBoost e Random Forest**: Optuna aliado a `GroupKFold(n_splits=5)`. O `groups` é definido pela coluna `seismic_id`.
 * **Deep Neural Network**: *Keras Tuner* (`Hyperband`) utilizando validação fixa (*Holdout*) a partir de um split limpo através de `GroupShuffleSplit` sobre `seismic_id`.
 * **Métrica Objetivo**: Maximização do RMSE negativo (Scikit-Learn/Optuna) ou minimização do `val_root_mean_squared_error` (Keras Tuner).
-* **Nota metodológica**: A migração para `v0005` e o protocolo `known_stations_mw_stratified_v2` (consulte `data_preparation.py`) estruturam o split externo único em estações conhecidas e o cálculo dos clusters exclusivamente no treino pré-LOF; essa avaliação em uma **única partição** não demonstra estabilidade entre splits, e o reajuste interno por fold e o pré-processamento interno da DNN permanecem escopo separado.
+* **Nota metodológica**: A migração para `v0005` e o protocolo `known_stations_mw_stratified_v3` (versão `3.0`; consulte `data_preparation.py` e o ADR 0004) estruturam o split externo único em estações conhecidas com cobertura dos extremos globais de `gcmt_mw` no treino pré-LOF (escopo de interpolação em magnitude: não avalia extrapolação fora dessa faixa nem estabilidade entre múltiplos splits) e o cálculo dos clusters exclusivamente no treino pré-LOF; o reajuste interno por fold e o pré-processamento interno da DNN permanecem escopo separado.
 
 ### 4.2. Detalhes de Busca e *Early Stopping*
 * **XGBoost**:

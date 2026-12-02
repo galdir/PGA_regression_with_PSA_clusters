@@ -14,10 +14,12 @@ Pré-requisitos e entradas
   publicação PSA v2 (padrão: ``config.DEFAULT_PSA_V2_DIR`` = ``publicacoes_psa/v0005``).
 - Os dados são carregados e preparados via ``data_preparation.prepare_data(use_v2=True, ...)``,
   compartilhando o protocolo estratificado por ``gcmt_mw`` em estações
-  conhecidas (``known_stations_mw_stratified_v2``), remoção de outliers (LOF) e
-  perfis/clusters exclusivos de treino do fluxo principal (``main.py``). Consulte
-  o guia canônico em ``data_preparation.py`` (e o ADR 0004) para detalhes do
-  protocolo, restrições e critérios lexicográficos.
+  conhecidas (``known_stations_mw_stratified_v3``, com cobertura dos extremos
+  globais de ``gcmt_mw`` no treino pré-LOF em escopo de interpolação em
+  magnitude), remoção de outliers (LOF) e perfis/clusters exclusivos de treino
+  do fluxo principal (``main.py``). Consulte o guia canônico em
+  ``data_preparation.py`` (e o ADR 0004) para detalhes do protocolo, restrições
+  e critérios lexicográficos.
 
 Como executar
 -------------
