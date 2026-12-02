@@ -53,8 +53,12 @@ Grupo de Eventos cuja Magnitude da análise pertence a uma mesma faixa, junto co
 _Avoid_: cluster de magnitude
 
 **Perfil espectral de estação**:
-Representação de uma estação por médias de suas Séries PSA em uma faixa de períodos, separadas ou combinadas por Papel do componente. É distinto do espectro de um único Registro de acelerograma.
-_Avoid_: espectro de Evento, classificação geotécnica
+Representação de uma estação ao longo de uma faixa de períodos construída exclusivamente com Eventos de treino, expressa pela razão espectral logarítmica H/V ou por médias de Resíduos espectrais de sítio por Papel do componente. É distinto do espectro de um único Registro de acelerograma.
+_Avoid_: espectro de Evento, classificação geotécnica, média aritmética bruta de PSA
+
+**Resíduo espectral de sítio**:
+Desvio de uma Série PSA em escala logarítmica em determinado período após descontar o efeito médio de fonte e trajetória do Evento no treino, isolando a amplificação local da estação sem consultar a PGA reportada.
+_Avoid_: resíduo de PGA, PSA bruta, fator de amplificação medido em campo
 
 **Suporte de uma média espectral**:
 Conjunto de Registros que contribuem para a média de uma estação em determinado período, com os três componentes simultaneamente válidos. Esse conjunto pode variar entre períodos do mesmo Perfil espectral de estação.

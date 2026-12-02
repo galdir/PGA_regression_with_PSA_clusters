@@ -1,9 +1,16 @@
 {
-  "binding_schema_version": "psa_v2_model_binding_v3",
-  "context_schema_version": "psa_v2_experiment_context_v3",
-  "context_hash": "e6fd239cc830eeaf95c36cbff979a04a01f835241dc4a845a20a7977c57cf5c5",
+  "binding_schema_version": "psa_v2_model_binding_v4",
+  "context_schema_version": "psa_v2_experiment_context_v4",
+  "context_hash": "0b2ef68cf0b3cf647d4890a5dce70b08265408a5634c929e2bdf5f367434cfa9",
   "publication_version": "v0005",
   "analysis_magnitude_column": "gcmt_mw",
+  "model_num_features": [
+    "gcmt_mw",
+    "log_hypocentral_distance",
+    "calculated_hypocentral_distance",
+    "log_depth",
+    "source_off_shore"
+  ],
   "split_protocol": {
     "protocol_id": "known_stations_mw_stratified_v3",
     "protocol_version": "3.0",
