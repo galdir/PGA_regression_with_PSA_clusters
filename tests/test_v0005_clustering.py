@@ -290,23 +290,48 @@ def test_clustering_seam1_grid_valid_trios_formulas_and_h1_h2_symmetry(tmp_path:
     assert res.support_counts["STA2"].tolist() == [2, 2, 2]
 
     # Fórmulas esperadas para STA1:
-    # p=0.1: V=3, H1=6, H2=8 -> vert=3, horiz=7, means=17/3, H/V=0.5*(6/(3+1e-9)+8/(3+1e-9))
-    # p=0.5: V=4, H1=8, H2=12 -> vert=4, horiz=10, means=8, H/V=0.5*(8/(4+1e-9)+12/(4+1e-9))
-    # p=2.0: V=8, H1=16, H2=24 -> vert=8, horiz=20, means=16, H/V=0.5*(16/(8+1e-9)+24/(8+1e-9))
-    eps = 1e-9
-    expected_vert = [3.0, 4.0, 8.0]
-    expected_horiz = [7.0, 10.0, 20.0]
-    expected_means = [(3.0 + 6.0 + 8.0) / 3.0, (4.0 + 8.0 + 12.0) / 3.0, (8.0 + 16.0 + 24.0) / 3.0]
+    # spectral_coefs = média simples por estação e período de ln(sqrt(H1*H2)/V) sobre trios válidos:
+    # - EV1/STA1_01: p=0.1 -> 0.5*(ln 4 + ln 6) - ln 2; p=0.5 -> 0.5*(ln 8 + ln 12) - ln 4; p=2.0 -> 0.5*(ln 12 + ln 18) - ln 6
+    # - EV2/STA1_01: p=0.1 -> 0.5*(ln 8 + ln 10) - ln 4; p=0.5 -> inválido; p=2.0 -> 0.5*(ln 20 + ln 30) - ln 10
     expected_hv = [
-        0.5 * (6.0 / (3.0 + eps) + 8.0 / (3.0 + eps)),
-        0.5 * (8.0 / (4.0 + eps) + 12.0 / (4.0 + eps)),
-        0.5 * (16.0 / (8.0 + eps) + 24.0 / (8.0 + eps)),
+        0.5 * ((0.5 * (np.log(4.0) + np.log(6.0)) - np.log(2.0)) + (0.5 * (np.log(8.0) + np.log(10.0)) - np.log(4.0))),
+        0.5 * (np.log(8.0) + np.log(12.0)) - np.log(4.0),
+        0.5 * ((0.5 * (np.log(12.0) + np.log(18.0)) - np.log(6.0)) + (0.5 * (np.log(20.0) + np.log(30.0)) - np.log(10.0))),
     ]
-
-    assert np.allclose(res.profiles["spectral_vert_means"]["STA1"].to_numpy(), expected_vert, rtol=1e-12, atol=1e-12)
-    assert np.allclose(res.profiles["spectral_horiz_means"]["STA1"].to_numpy(), expected_horiz, rtol=1e-12, atol=1e-12)
-    assert np.allclose(res.profiles["spectral_means"]["STA1"].to_numpy(), expected_means, rtol=1e-12, atol=1e-12)
     assert np.allclose(res.profiles["spectral_coefs"]["STA1"].to_numpy(), expected_hv, rtol=1e-12, atol=1e-12)
+
+    # Referência OLS independente para os três perfis δS2S sobre os trios válidos de treino pré-LOF
+    train_pre = res.train_pre_lof_df.sort_values("record_id", kind="mergesort").reset_index(drop=True)
+    x_cov = train_pre[list(config.V2_MODEL_NUM_FEATURES)].astype(np.float64).to_numpy(dtype=np.float64)
+    p_idx_map = {0.1: 1, 0.5: 2, 2.0: 3}
+    invalid_set = {(s_id, idx) for s_id, idx, _ in invalid_entries}
+    for j, p_val in enumerate(expected_periods):
+        p_raw_idx = p_idx_map[p_val]
+        valid_mask = []
+        y_m, y_h, y_v = [], [], []
+        for rid in train_pre["record_id"].astype(str):
+            if any((f"{rid}::{c}", p_raw_idx) in invalid_set for c in ("V", "H1", "H2")):
+                valid_mask.append(False)
+                continue
+            valid_mask.append(True)
+            v_val = spectra_by_series[f"{rid}::V"][p_raw_idx]
+            h1_val = spectra_by_series[f"{rid}::H1"][p_raw_idx]
+            h2_val = spectra_by_series[f"{rid}::H2"][p_raw_idx]
+            lv, lh1, lh2 = np.log(v_val), np.log(h1_val), np.log(h2_val)
+            y_v.append(lv)
+            y_h.append(0.5 * (lh1 + lh2))
+            y_m.append((lv + lh1 + lh2) / 3.0)
+        valid_mask_arr = np.asarray(valid_mask, dtype=bool)
+        x_j = np.column_stack([np.ones(int(valid_mask_arr.sum()), dtype=np.float64), x_cov[valid_mask_arr]])
+        for rep, y_arr in (
+            ("spectral_means", np.asarray(y_m, dtype=np.float64)),
+            ("spectral_horiz_means", np.asarray(y_h, dtype=np.float64)),
+            ("spectral_vert_means", np.asarray(y_v, dtype=np.float64)),
+        ):
+            beta, _, _, _ = np.linalg.lstsq(x_j, y_arr, rcond=None)
+            resid = y_arr - x_j @ beta
+            sta1_mask = train_pre.loc[valid_mask_arr, "station_key"].astype(str).to_numpy() == "STA1"
+            assert np.isclose(res.profiles[rep].loc[p_val, "STA1"], float(np.mean(resid[sta1_mask])), rtol=1e-12, atol=1e-12)
 
     # Trocar H1 e H2 preserva as representações horizontais simétricas e os mapas
     swapped_spectra = dict(spectra_by_series)
@@ -598,7 +623,7 @@ def test_clustering_seam3_test_independence_shared_station_reproducibility_and_m
     # Reprodutibilidade com mesma entrada, configuração e semente
     assert res_a1.cluster_maps == res_a2.cluster_maps
     assert res_a1.diagnostics["clustering"]["random_state"] == 42
-    assert res_a1.diagnostics["clustering"]["n_init"] == 10
+    assert res_a1.diagnostics["clustering"]["n_init"] == 50
 
     # Alterar apenas espectros de teste preserva perfis, suportes, mapas e rótulos
     pd.testing.assert_frame_equal(res_a1.support_counts, res_b.support_counts)
@@ -642,20 +667,27 @@ def test_clustering_seam4_snapshot_v0005_380_points_k_and_reproducibility():
     assert res1.cluster_maps is not None and res2.cluster_maps is not None
     assert res1.train_df is not None and res1.test_df is not None
 
-    # 380 pontos publicados na faixa nominal [0.1, 2.0] s e 149 estações conhecidas
+    # 1.647 registros elegíveis, 72 eventos, split v3, 380 pontos publicados e 149 estações conhecidas
+    assert len(res1.eligible_df) == 1647
+    assert res1.eligible_df["seismic_id"].nunique() == 72
+    assert res1.split_info is not None
+    assert res1.split_info["protocol_id"] == "known_stations_mw_stratified_v3"
     assert len(res1.support_counts) == 380
     assert list(res1.support_counts.index) == sorted(res1.support_counts.index.tolist())
     assert float(res1.support_counts.index.min()) >= 0.1
     assert float(res1.support_counts.index.max()) <= 2.0
     assert len(res1.support_counts.columns) == 149
     assert int(res1.support_counts.to_numpy().min()) >= 1
+    pd.testing.assert_frame_equal(res1.support_counts, res2.support_counts)
+    pd.testing.assert_frame_equal(res1.train_df, res2.train_df)
+    pd.testing.assert_frame_equal(res1.test_df, res2.test_df)
 
     expected_k = dict(config.OPTIMAL_K_VALUES)
     assert res1.diagnostics["clustering"]["k_values"] == expected_k
     assert res1.diagnostics["clustering"]["period_count"] == 380
     assert res1.diagnostics["clustering"]["history_scope"] == "train_pre_lof"
     assert res1.diagnostics["clustering"]["random_state"] == 42
-    assert res1.diagnostics["clustering"]["n_init"] == 10
+    assert res1.diagnostics["clustering"]["n_init"] == 50
 
     for rep, k in expected_k.items():
         assert len(res1.profiles[rep]) == 380
@@ -680,3 +712,313 @@ def test_clustering_seam4_snapshot_v0005_380_points_k_and_reproducibility():
         for p in [pga_path, *sorted(psa_dir.iterdir())]
     }
     assert after == before
+
+
+def test_log_period_weights_and_clustering_matrix_no_minmax():
+    """Ponderação em ln(T), validação da grade e matriz sem MinMaxScaler."""
+    from psa_v2 import (
+        V2_KMEANS_N_INIT,
+        compute_log_period_weights,
+        prepare_clustering_matrix,
+    )
+
+    assert V2_KMEANS_N_INIT == 50
+
+    # Caso degenerado N=1
+    w1 = compute_log_period_weights([0.5])
+    assert np.allclose(w1, [1.0], rtol=1e-12, atol=1e-12)
+
+    # Grade inválida deve falhar explicitamente
+    for bad_grid in (
+        [],
+        [0.0, 0.5],
+        [-0.1, 0.5],
+        [0.1, float("nan"), 0.5],
+        [0.1, float("inf"), 0.5],
+        [0.1, 0.1, 0.5],
+        [0.5, 0.2, 1.0],
+    ):
+        with pytest.raises(ValueError):
+            compute_log_period_weights(bad_grid)
+
+    # Progressão geométrica tem passos iguais em ln(T) -> todos os pesos = 1.0
+    w_geom = compute_log_period_weights([0.1, 0.2, 0.4, 0.8])
+    assert np.allclose(w_geom, np.ones(4), rtol=1e-12, atol=1e-12)
+
+    # Grade linear: média dos pesos quadráticos = 1 e oitava [0.1, 0.2] tem peso
+    # agregado maior por ponto que [1.0, 2.0], equilibrando o peso total da oitava.
+    linear_grid = np.round(np.linspace(0.1, 2.0, 20), 4)
+    w_lin = compute_log_period_weights(linear_grid)
+    assert np.isclose(np.mean(w_lin ** 2), 1.0, rtol=1e-12, atol=1e-12)
+    assert w_lin[0] > w_lin[-1]
+
+    # Matriz de clusterização transpõe para estação x período e preserva amplitude (sem MinMaxScaler)
+    prof = pd.DataFrame(
+        {"STA_A": [1.0, 2.0, 3.0, 4.0], "STA_B": [2.0, 4.0, 6.0, 8.0]},
+        index=pd.Index([0.1, 0.2, 0.4, 0.8], name="period_s"),
+    )
+    mat = prepare_clustering_matrix(prof)
+    assert list(mat.index) == ["STA_A", "STA_B"]
+    assert list(mat.columns) == [0.1, 0.2, 0.4, 0.8]
+    assert np.allclose(mat.loc["STA_B"].to_numpy(), 2.0 * mat.loc["STA_A"].to_numpy(), rtol=1e-12)
+
+
+def test_spectral_coefs_scale_invariance_and_s2s_pga_independence(tmp_path: Path):
+    """Invariância de spectral_coefs a escala, recuperação δS2S ortogonal e independência de PGA."""
+    periods = [0.1, 0.5, 1.0]
+    # 10 registros de treino pareados em STA1 e STA2 (covariáveis balanceadas/ortogonais à estação) e 1 evento de teste (EV_T)
+    pga_rows = [
+        {**_make_pga_row("EV1/STA1_01", "EV1", "STA1", "STA1_01", gcmt_mw=6.1, pga=10.0), "depth": 10.0, "calculated_hypocentral_distance": 30.0, "source_off_shore": False},
+        {**_make_pga_row("EV1/STA2_01", "EV1", "STA2", "STA2_01", gcmt_mw=6.1, pga=11.0), "depth": 10.0, "calculated_hypocentral_distance": 30.0, "source_off_shore": False},
+        {**_make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", gcmt_mw=6.4, pga=12.0), "depth": 20.0, "calculated_hypocentral_distance": 60.0, "source_off_shore": True},
+        {**_make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", gcmt_mw=6.4, pga=13.0), "depth": 20.0, "calculated_hypocentral_distance": 60.0, "source_off_shore": True},
+        {**_make_pga_row("P0_A/STA1_01", "P0_A", "STA1", "STA1_01", gcmt_mw=5.8, pga=14.0), "depth": 12.0, "calculated_hypocentral_distance": 35.0, "source_off_shore": False},
+        {**_make_pga_row("P0_A/STA2_01", "P0_A", "STA2", "STA2_01", gcmt_mw=5.8, pga=14.5), "depth": 12.0, "calculated_hypocentral_distance": 35.0, "source_off_shore": False},
+        {**_make_pga_row("P0_B/STA1_01", "P0_B", "STA1", "STA1_01", gcmt_mw=5.9, pga=15.0), "depth": 15.0, "calculated_hypocentral_distance": 50.0, "source_off_shore": True},
+        {**_make_pga_row("P0_B/STA2_01", "P0_B", "STA2", "STA2_01", gcmt_mw=5.9, pga=15.5), "depth": 15.0, "calculated_hypocentral_distance": 50.0, "source_off_shore": True},
+        {**_make_pga_row("P2_A/STA1_01", "P2_A", "STA1", "STA1_01", gcmt_mw=6.8, pga=16.0), "depth": 25.0, "calculated_hypocentral_distance": 70.0, "source_off_shore": False},
+        {**_make_pga_row("P2_A/STA2_01", "P2_A", "STA2", "STA2_01", gcmt_mw=6.8, pga=16.5), "depth": 25.0, "calculated_hypocentral_distance": 70.0, "source_off_shore": False},
+        {**_make_pga_row("P2_B/STA1_01", "P2_B", "STA1", "STA1_01", gcmt_mw=7.0, pga=17.0), "depth": 30.0, "calculated_hypocentral_distance": 90.0, "source_off_shore": True},
+        {**_make_pga_row("P2_B/STA2_01", "P2_B", "STA2", "STA2_01", gcmt_mw=7.0, pga=17.5), "depth": 30.0, "calculated_hypocentral_distance": 90.0, "source_off_shore": True},
+        {**_make_pga_row("P3_A/STA1_01", "P3_A", "STA1", "STA1_01", gcmt_mw=7.4, pga=18.0), "depth": 35.0, "calculated_hypocentral_distance": 110.0, "source_off_shore": False},
+        {**_make_pga_row("P3_A/STA2_01", "P3_A", "STA2", "STA2_01", gcmt_mw=7.4, pga=18.5), "depth": 35.0, "calculated_hypocentral_distance": 110.0, "source_off_shore": False},
+        {**_make_pga_row("P3_B/STA1_01", "P3_B", "STA1", "STA1_01", gcmt_mw=7.6, pga=19.0), "depth": 40.0, "calculated_hypocentral_distance": 130.0, "source_off_shore": True},
+        {**_make_pga_row("P3_B/STA2_01", "P3_B", "STA2", "STA2_01", gcmt_mw=7.6, pga=19.5), "depth": 40.0, "calculated_hypocentral_distance": 130.0, "source_off_shore": True},
+        # Evento de teste
+        {**_make_pga_row("EV_T/STA1_01", "EV_T", "STA1", "STA1_01", gcmt_mw=6.2, pga=20.0), "depth": 18.0, "calculated_hypocentral_distance": 55.0, "source_off_shore": False},
+    ]
+    # Efeito de sítio puro (+0.3 em STA1, -0.3 em STA2) ortogonal às covariáveis quando
+    # ln(PSA) = 0.4*mw - 0.005*R_hyp + site_term (com pares idênticos de covariáveis em STA1 e STA2).
+    spectra_base: dict[str, list[float]] = {}
+    for r in pga_rows:
+        rid = r["record_id"]
+        gmpe_part = 0.4 * float(r["gcmt_mw"]) - 0.005 * float(r["calculated_hypocentral_distance"])
+        site = 0.3 if r["station_key"] == "STA1" else -0.3
+        base_v = np.exp(gmpe_part + site)
+        hv = 2.0 if r["station_key"] == "STA1" else 0.5
+        spectra_base[f"{rid}::V"] = [float(base_v), float(base_v), float(base_v)]
+        spectra_base[f"{rid}::H1"] = [float(base_v * hv), float(base_v * hv), float(base_v * hv)]
+        spectra_base[f"{rid}::H2"] = [float(base_v * hv), float(base_v * hv), float(base_v * hv)]
+
+    pga_1, psa_1 = _build_custom_v2_fixture(
+        tmp_path / "s1", pga_rows=pga_rows, periods=periods, spectra_by_series=spectra_base
+    )
+    # Multiplica todos os componentes de EV1/STA1_01 por 100 e altera PGA reportada de todos os registros
+    pga_rows_2 = [{**r, "peak_ground_acceleration": float(r["peak_ground_acceleration"]) * 99.0 + 123.0} for r in pga_rows]
+    spectra_scaled = dict(spectra_base)
+    for comp in ("V", "H1", "H2"):
+        spectra_scaled[f"EV1/STA1_01::{comp}"] = [x * 100.0 for x in spectra_base[f"EV1/STA1_01::{comp}"]]
+    pga_2, psa_2 = _build_custom_v2_fixture(
+        tmp_path / "s2", pga_rows=pga_rows_2, periods=periods, spectra_by_series=spectra_scaled
+    )
+
+    cfg = {"target_test_ratio": 0.2, "k_values": {r: 2 for r in ("spectral_coefs", "spectral_means", "spectral_horiz_means", "spectral_vert_means")}}
+    res1 = prepare_data(cluster_col="all", use_v2=True, pga_path=str(pga_1), psa_v2_dir=str(psa_1), random_state=42, prep_config=cfg)
+    res2 = prepare_data(cluster_col="all", use_v2=True, pga_path=str(pga_2), psa_v2_dir=str(psa_2), random_state=42, prep_config=cfg)
+
+    assert res1.profiles is not None and res2.profiles is not None
+    # spectral_coefs é invariante à multiplicação escalar simultânea de V/H1/H2 e à PGA
+    pd.testing.assert_frame_equal(res1.profiles["spectral_coefs"], res2.profiles["spectral_coefs"])
+    assert np.allclose(res1.profiles["spectral_coefs"]["STA1"].to_numpy(), np.log(2.0), rtol=1e-12)
+    assert np.allclose(res1.profiles["spectral_coefs"]["STA2"].to_numpy(), np.log(0.5), rtol=1e-12)
+
+    # Recuperação exata do efeito de sítio ortogonal (+0.3 em STA1, -0.3 em STA2) em spectral_vert_means;
+    # como ln(H) = ln(V) + ln(hv) e ln(hv) também é ortogonal (±ln 2), os três perfis δS2S recuperam
+    # exatamente a diferença de sítio após descontar as covariáveis GMPE.
+    assert np.allclose(res1.profiles["spectral_vert_means"]["STA1"].to_numpy(), 0.3, rtol=1e-12, atol=1e-12)
+    assert np.allclose(res1.profiles["spectral_vert_means"]["STA2"].to_numpy(), -0.3, rtol=1e-12, atol=1e-12)
+    assert np.allclose(res1.profiles["spectral_horiz_means"]["STA1"].to_numpy(), 0.3 + np.log(2.0), rtol=1e-12, atol=1e-12)
+    assert np.allclose(res1.profiles["spectral_horiz_means"]["STA2"].to_numpy(), -0.3 + np.log(0.5), rtol=1e-12, atol=1e-12)
+    assert np.allclose(
+        res1.profiles["spectral_means"]["STA1"].to_numpy(),
+        0.3 + (2.0 / 3.0) * np.log(2.0),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+    # Alterar apenas PGA reportada preserva os quatro perfis e mapas de cluster
+    pga_3, psa_3 = _build_custom_v2_fixture(
+        tmp_path / "s3", pga_rows=pga_rows_2, periods=periods, spectra_by_series=spectra_base
+    )
+    res3 = prepare_data(cluster_col="all", use_v2=True, pga_path=str(pga_3), psa_v2_dir=str(psa_3), random_state=42, prep_config=cfg)
+    assert res3.profiles is not None
+    for rep in ("spectral_coefs", "spectral_means", "spectral_horiz_means", "spectral_vert_means"):
+        pd.testing.assert_frame_equal(res1.profiles[rep], res3.profiles[rep])
+    assert res1.cluster_maps == res3.cluster_maps
+
+
+def test_profile_validation_precedence_positivity_and_ols_constraints(tmp_path: Path):
+    """Precedência support==0 > positividade > OLS (>=6 válidos) e tolerância a célula mascarada."""
+    periods = [0.1, 0.5]
+    pga_rows = [
+        _make_pga_row("EV1/STA1_01", "EV1", "STA1", "STA1_01", pga=10.0),
+        _make_pga_row("EV1/STA1_02", "EV1", "STA1", "STA1_02", pga=10.5),
+        _make_pga_row("EV1/STA2_01", "EV1", "STA2", "STA2_01", pga=11.0),
+        _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", pga=12.0),
+        _make_pga_row("EV2/STA1_02", "EV2", "STA1", "STA1_02", pga=12.5),
+        _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", pga=13.0),
+        _make_pga_row("P0_A/STA1_01", "P0_A", "STA1", "STA1_01", gcmt_mw=5.8, pga=14.0),
+        _make_pga_row("P0_B/STA2_01", "P0_B", "STA2", "STA2_01", gcmt_mw=5.9, pga=15.0),
+        _make_pga_row("P2_A/STA1_01", "P2_A", "STA1", "STA1_01", gcmt_mw=6.8, pga=16.0),
+        _make_pga_row("P2_B/STA2_01", "P2_B", "STA2", "STA2_01", gcmt_mw=7.0, pga=17.0),
+        _make_pga_row("P3_A/STA1_01", "P3_A", "STA1", "STA1_01", gcmt_mw=7.4, pga=18.0),
+        _make_pga_row("P3_B/STA2_01", "P3_B", "STA2", "STA2_01", gcmt_mw=7.6, pga=19.0),
+    ]
+    base_spec = {f"{r['record_id']}::{c}": [2.0, 2.0] for r in pga_rows for c in ("V", "H1", "H2")}
+    cfg = {"target_test_ratio": 0.2, "k_values": {"spectral_means": 2}}
+
+    # 1. Célula <= 0 em célula MASCARADA como inválida deve ser tolerada normalmente
+    spec_masked_neg = dict(base_spec)
+    spec_masked_neg["EV1/STA1_01::V"] = [-5.0, 2.0]
+    pga_ok, psa_ok = _build_custom_v2_fixture(
+        tmp_path / "masked_neg",
+        pga_rows=pga_rows,
+        periods=periods,
+        spectra_by_series=spec_masked_neg,
+        invalid_entries=[("EV1/STA1_01::V", 0, "tail_sensitive")],
+    )
+    res_ok = prepare_data(cluster_col="clusters_spectral_means", use_v2=True, pga_path=str(pga_ok), psa_v2_dir=str(psa_ok), prep_config=cfg)
+    assert res_ok.profiles is not None
+
+    # 2. Célula <= 0 em trio VÁLIDO de treino levanta ValueError
+    train_rid = str(res_ok.train_pre_lof_df["record_id"].iloc[0])
+    spec_valid_zero = dict(base_spec)
+    spec_valid_zero[f"{train_rid}::H1"] = [0.0, 2.0]
+    pga_z, psa_z = _build_custom_v2_fixture(
+        tmp_path / "valid_zero", pga_rows=pga_rows, periods=periods, spectra_by_series=spec_valid_zero
+    )
+    with pytest.raises(ValueError, match="positivo|positiv"):
+        prepare_data(cluster_col="clusters_spectral_means", use_v2=True, pga_path=str(pga_z), psa_v2_dir=str(psa_z), prep_config=cfg)
+
+    # 3. Precedência: support == 0 vence mesmo se houver menos de 6 válidos ou PSA <= 0 em outro lugar
+    spec_prec = dict(base_spec)
+    spec_prec[f"{train_rid}::V"] = [0.0, 2.0]
+    invalid_prec = [(f"{r['record_id']}::V", 1, "tail_sensitive") for r in pga_rows if r["station_key"] == "STA1"]
+    pga_p, psa_p = _build_custom_v2_fixture(
+        tmp_path / "prec", pga_rows=pga_rows, periods=periods, spectra_by_series=spec_prec, invalid_entries=invalid_prec
+    )
+    with pytest.raises(ValueError, match="STA1.*0.5"):
+        prepare_data(cluster_col="clusters_spectral_means", use_v2=True, pga_path=str(pga_p), psa_v2_dir=str(psa_p), prep_config=cfg)
+
+    # 4. Menos de 6 registros válidos no período para OLS levanta ValueError
+    # Mantendo apenas os 4 registros de EV1 e EV2 (1 por estação/evento ou 2 por estação no máximo)
+    # em p=0.5 deixa <= 4 válidos na OLS
+    invalid_ols = [
+        (f"{r['record_id']}::V", 1, "tail_sensitive")
+        for r in pga_rows
+        if r["record_id"] not in ("EV1/STA1_01", "EV1/STA2_01", "EV2/STA1_01", "EV2/STA2_01")
+    ]
+    pga_ols, psa_ols = _build_custom_v2_fixture(
+        tmp_path / "ols_low", pga_rows=pga_rows, periods=periods, spectra_by_series=base_spec, invalid_entries=invalid_ols
+    )
+    with pytest.raises(ValueError, match="OLS|6"):
+        prepare_data(cluster_col="clusters_spectral_means", use_v2=True, pga_path=str(pga_ols), psa_v2_dir=str(psa_ols), prep_config=cfg)
+
+
+def test_diagnostics_clustering_policy_and_summary(tmp_path: Path):
+    """Diagnósticos registram clustering_policy (sem hv_epsilon) e resumo textual exibe política."""
+    from data_preparation import format_preparation_summary
+
+    periods = [0.1, 0.5, 1.0]
+    pga_rows = [
+        _make_pga_row("EV1/STA1_01", "EV1", "STA1", "STA1_01", pga=10.0),
+        _make_pga_row("EV1/STA1_02", "EV1", "STA1", "STA1_02", pga=10.5),
+        _make_pga_row("EV1/STA2_01", "EV1", "STA2", "STA2_01", pga=11.0),
+        _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", pga=12.0),
+        _make_pga_row("EV2/STA1_02", "EV2", "STA1", "STA1_02", pga=12.5),
+        _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", pga=13.0),
+        _make_pga_row("P0_A/STA1_01", "P0_A", "STA1", "STA1_01", gcmt_mw=5.8, pga=14.0),
+        _make_pga_row("P0_B/STA2_01", "P0_B", "STA2", "STA2_01", gcmt_mw=5.9, pga=15.0),
+        _make_pga_row("P2_A/STA1_01", "P2_A", "STA1", "STA1_01", gcmt_mw=6.8, pga=16.0),
+        _make_pga_row("P2_B/STA2_01", "P2_B", "STA2", "STA2_01", gcmt_mw=7.0, pga=17.0),
+        _make_pga_row("P3_A/STA1_01", "P3_A", "STA1", "STA1_01", gcmt_mw=7.4, pga=18.0),
+        _make_pga_row("P3_B/STA2_01", "P3_B", "STA2", "STA2_01", gcmt_mw=7.6, pga=19.0),
+    ]
+    base_spec = {f"{r['record_id']}::{c}": [2.0, 2.0, 2.0] for r in pga_rows for c in ("V", "H1", "H2")}
+    pga_path, psa_dir = _build_custom_v2_fixture(
+        tmp_path / "policy", pga_rows=pga_rows, periods=periods, spectra_by_series=base_spec
+    )
+    res_clusters = prepare_data(
+        cluster_col="clusters_spectral_means",
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config={"target_test_ratio": 0.2, "k_values": {"spectral_means": 2}},
+    )
+    expected_policy = {
+        "profile_method": "log_hv_and_gmpe_ols_s2s_v1",
+        "period_weighting": "sqrt_delta_log_period",
+        "scaling_policy": "none",
+        "n_init": 50,
+        "s2s_covariates": list(config.V2_MODEL_NUM_FEATURES),
+    }
+    assert "hv_epsilon" not in res_clusters.diagnostics["config"]
+    assert "hv_epsilon" not in res_clusters.diagnostics["clustering"]
+    assert res_clusters.diagnostics["config"]["clustering_policy"] == expected_policy
+    assert res_clusters.diagnostics["clustering"]["clustering_policy"] == expected_policy
+
+    summary_with = format_preparation_summary(res_clusters)
+    assert "log_hv_and_gmpe_ols_s2s_v1" in summary_with
+    assert "sqrt_delta_log_period" in summary_with
+    assert "n_init=50" in summary_with
+
+    res_no_clusters = prepare_data(
+        cluster_col=None,
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config={"target_test_ratio": 0.2, "run_clusters": False},
+    )
+    summary_without = format_preparation_summary(res_no_clusters)
+    assert "Política de perfis/clusterização" not in summary_without
+
+    res_no_split = prepare_data(
+        cluster_col=None,
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config={"run_split": False},
+    )
+    summary_no_split = format_preparation_summary(res_no_split)
+    assert "Política de perfis/clusterização" not in summary_no_split
+
+
+def test_rank_deficient_ols_deterministic_under_row_reordering(tmp_path: Path):
+    """Posto reduzido com >= 6 válidos produz perfis idênticos independente da ordem das linhas."""
+    periods = [0.1, 0.5]
+    pga_rows = [
+        _make_pga_row("EV1/STA1_01", "EV1", "STA1", "STA1_01", gcmt_mw=6.2, pga=10.0),
+        _make_pga_row("EV1/STA2_01", "EV1", "STA2", "STA2_01", gcmt_mw=6.2, pga=11.0),
+        _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", gcmt_mw=6.2, pga=12.0),
+        _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", gcmt_mw=6.2, pga=13.0),
+        _make_pga_row("P0_A/STA1_01", "P0_A", "STA1", "STA1_01", gcmt_mw=5.8, pga=14.0),
+        _make_pga_row("P0_B/STA2_01", "P0_B", "STA2", "STA2_01", gcmt_mw=5.9, pga=15.0),
+        _make_pga_row("P2_A/STA1_01", "P2_A", "STA1", "STA1_01", gcmt_mw=6.8, pga=16.0),
+        _make_pga_row("P2_B/STA2_01", "P2_B", "STA2", "STA2_01", gcmt_mw=7.0, pga=17.0),
+        _make_pga_row("P3_A/STA1_01", "P3_A", "STA1", "STA1_01", gcmt_mw=7.4, pga=18.0),
+        _make_pga_row("P3_B/STA2_01", "P3_B", "STA2", "STA2_01", gcmt_mw=7.6, pga=19.0),
+        _make_pga_row("P1_C/STA1_01", "P1_C", "STA1", "STA1_01", gcmt_mw=6.3, pga=20.0),
+        _make_pga_row("P1_D/STA2_01", "P1_D", "STA2", "STA2_01", gcmt_mw=6.3, pga=21.0),
+    ]
+    # Todas as demais covariáveis além de gcmt_mw são constantes -> posto reduzido na matriz OLS.
+    spectra = {
+        f"{r['record_id']}::{c}": (
+            [3.0, 5.0] if r["station_key"] == "STA1" else [1.5, 2.5]
+        )
+        for r in pga_rows
+        for c in ("V", "H1", "H2")
+    }
+    pga_1, psa_1 = _build_custom_v2_fixture(
+        tmp_path / "ord1", pga_rows=pga_rows, periods=periods, spectra_by_series=spectra
+    )
+    pga_2, psa_2 = _build_custom_v2_fixture(
+        tmp_path / "ord2", pga_rows=list(reversed(pga_rows)), periods=periods, spectra_by_series=spectra
+    )
+    cfg = {"target_test_ratio": 0.2, "k_values": {r: 2 for r in ("spectral_coefs", "spectral_means", "spectral_horiz_means", "spectral_vert_means")}}
+    res1 = prepare_data(cluster_col="all", use_v2=True, pga_path=str(pga_1), psa_v2_dir=str(psa_1), random_state=42, prep_config=cfg)
+    res2 = prepare_data(cluster_col="all", use_v2=True, pga_path=str(pga_2), psa_v2_dir=str(psa_2), random_state=42, prep_config=cfg)
+    assert res1.profiles is not None and res2.profiles is not None
+    for rep in ("spectral_coefs", "spectral_means", "spectral_horiz_means", "spectral_vert_means"):
+        pd.testing.assert_frame_equal(res1.profiles[rep], res2.profiles[rep])
+
+

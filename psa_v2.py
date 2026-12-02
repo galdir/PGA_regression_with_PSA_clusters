@@ -17,7 +17,6 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from sklearn.cluster import KMeans
-from sklearn.preprocessing import MinMaxScaler
 
 import config
 from known_station_split import (
@@ -42,8 +41,10 @@ REQUIRED_PSA_ARTIFACTS: dict[str, str] = {
 EXPECTED_COMPONENT_ROLES = ("V", "H1", "H2")
 SUPPORTED_INVALID_REASON_CODES = frozenset({"temporal_resolution", "tail_sensitive"})
 V2_PERIOD_RANGE: tuple[float, float] = (0.1, 2.0)
-V2_HV_EPSILON = 1e-9
-V2_KMEANS_N_INIT = 10
+V2_KMEANS_N_INIT = 50
+V2_PROFILE_METHOD = "log_hv_and_gmpe_ols_s2s_v1"
+V2_PERIOD_WEIGHTING = "sqrt_delta_log_period"
+V2_SCALING_POLICY = "none"
 EXPERIMENT_CONTEXT_SCHEMA_VERSION = "psa_v2_experiment_context_v4"
 EXPERIMENT_CONTEXT_FILENAME = "experiment_context.json"
 
@@ -906,6 +907,77 @@ def _prepare_masked_series_arrays(
     return series_lookup, spectra_values_by_series
 
 
+def _fit_s2s_residuals_by_period(
+    x_cov: np.ndarray,
+    valid_trios: np.ndarray,
+    y_targets: tuple[np.ndarray, np.ndarray, np.ndarray],
+    selected_periods: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Ajusta OLS com intercepto por período sobre trios válidos e retorna resíduos δS2S.
+
+    Parâmetros
+    ----------
+    x_cov:
+        Matriz ``(n_records, p)`` em ``float64`` das covariáveis GMPE.
+    valid_trios:
+        Máscara booleana ``(n_records, n_periods)`` indicando trios V/H1/H2 válidos.
+    y_targets:
+        Tupla posicional ``(y_means, y_horiz, y_vert)`` de matrizes log-PSA.
+    selected_periods:
+        Grade de períodos selecionados em segundos.
+
+    Retorno
+    -------
+    tuple[np.ndarray, np.ndarray, np.ndarray]
+        Matrizes de resíduos ``(resid_means, resid_horiz, resid_vert)`` com ``0.0``
+        nas células fora de ``valid_trios``.
+
+    Exceções
+    --------
+    ValueError
+        Se algum período tiver menos que ``p + 1`` trios válidos ou entradas/resultados
+        não finitos na OLS.
+    """
+    min_valid = len(config.V2_MODEL_NUM_FEATURES) + 1
+    y_means, y_horiz, y_vert = y_targets
+    resid_means = np.zeros_like(y_means, dtype=np.float64)
+    resid_horiz = np.zeros_like(y_horiz, dtype=np.float64)
+    resid_vert = np.zeros_like(y_vert, dtype=np.float64)
+
+    for j, period_s in enumerate(selected_periods):
+        valid_rows = valid_trios[:, j]
+        n_valid = int(np.sum(valid_rows))
+        if n_valid < min_valid:
+            raise ValueError(
+                f"Suporte insuficiente para ajuste OLS no período {float(period_s)} s: "
+                f"{n_valid} registros válidos (mínimo {min_valid})."
+            )
+        x_j = np.column_stack([np.ones(n_valid, dtype=np.float64), x_cov[valid_rows]])
+        if not np.all(np.isfinite(x_j)):
+            raise ValueError(
+                f"Covariáveis GMPE não finitas no período {float(period_s)} s para ajuste OLS."
+            )
+        y_j = np.column_stack(
+            [y_means[valid_rows, j], y_horiz[valid_rows, j], y_vert[valid_rows, j]]
+        )
+        if not np.all(np.isfinite(y_j)):
+            raise ValueError(
+                f"Valores log-PSA não finitos no período {float(period_s)} s para ajuste OLS."
+            )
+        # Solução de norma mínima aceita posto reduzido preservando projeção e resíduos únicos.
+        beta, _, _, _ = np.linalg.lstsq(x_j, y_j, rcond=None)
+        res_j = y_j - x_j @ beta
+        if not (np.all(np.isfinite(beta)) and np.all(np.isfinite(res_j))):
+            raise ValueError(
+                f"Resultado não finito no ajuste OLS do período {float(period_s)} s."
+            )
+        resid_means[valid_rows, j] = res_j[:, 0]
+        resid_horiz[valid_rows, j] = res_j[:, 1]
+        resid_vert[valid_rows, j] = res_j[:, 2]
+
+    return resid_means, resid_horiz, resid_vert
+
+
 def build_training_spectral_profiles(
     train_pre_lof_df: pd.DataFrame,
     psa_bundle: PsaV2Bundle,
@@ -914,50 +986,57 @@ def build_training_spectral_profiles(
 ) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
     """Constrói os quatro perfis espectrais de estação usando apenas o treino pré-LOF.
 
-    Em cada estação e período da faixa nominal ``period_range`` (sem interpolação),
-    apenas Registros de ``train_pre_lof_df`` com os três componentes (V, H1, H2)
-    simultaneamente válidos pela máscara esparsa e finitos contribuem com pesos
-    iguais para as médias de componente. Falta completa de suporte em qualquer
-    estação e período solicitado levanta ``ValueError``.
+    Em cada período da faixa nominal ``period_range`` (sem interpolação), apenas
+    Registros de ``train_pre_lof_df`` (ordenados deterministicamente por ``record_id``)
+    com os três componentes (V, H1, H2) simultaneamente válidos pela máscara esparsa
+    e finitos contribuem para ``spectral_coefs`` (média de ln(sqrt(H1*H2)/V)) e para
+    os resíduos δS2S via OLS contra ``V2_MODEL_NUM_FEATURES`` (``spectral_means``,
+    ``spectral_horiz_means`` e ``spectral_vert_means``).
+
+    Validações em precedência estrita: (1) falta completa de suporte por estação e
+    período (``support == 0``), (2) positividade estrita (> 0) em trios válidos,
+    e (3) suficiência e finitude da OLS por período (>= p + 1 registros válidos).
     """
     if train_pre_lof_df.empty:
         raise ValueError("Histórico de treino pré-LOF vazio para construir perfis.")
 
+    ordered_df = (
+        train_pre_lof_df.assign(_sort_rid=train_pre_lof_df["record_id"].astype(str))
+        .sort_values("_sort_rid", kind="mergesort")
+        .drop(columns=["_sort_rid"])
+        .reset_index(drop=True)
+    )
+
     selected_idx, selected_periods = _select_analytical_periods(
         psa_bundle.spectra_df, period_range
     )
-    train_record_ids = set(train_pre_lof_df["record_id"].astype(str))
+    record_ids = ordered_df["record_id"].astype(str).tolist()
+    station_keys = ordered_df["station_key"].astype(str).to_numpy()
+    train_record_ids = set(record_ids)
     series_lookup, spectra_values_by_series = _prepare_masked_series_arrays(
         train_record_ids, psa_bundle, selected_idx
     )
 
-    stations = sorted(train_pre_lof_df["station_key"].astype(str).unique())
+    v_mat = np.vstack(
+        [spectra_values_by_series[series_lookup[(rid, "V")]] for rid in record_ids]
+    )
+    h1_mat = np.vstack(
+        [spectra_values_by_series[series_lookup[(rid, "H1")]] for rid in record_ids]
+    )
+    h2_mat = np.vstack(
+        [spectra_values_by_series[series_lookup[(rid, "H2")]] for rid in record_ids]
+    )
+    valid_trios = np.isfinite(v_mat) & np.isfinite(h1_mat) & np.isfinite(h2_mat)
+
+    stations = sorted(ordered_df["station_key"].astype(str).unique())
     n_periods = len(selected_periods)
     period_index = pd.Index(selected_periods, name="period_s")
 
+    # 1. Precedência: verificar falta completa de suporte antes de positividade e OLS.
     support_data: dict[str, np.ndarray] = {}
-    rep_data: dict[str, dict[str, np.ndarray]] = {rep: {} for rep in ALL_REPRESENTATIONS}
-
     for station in stations:
-        station_records = sorted(
-            train_pre_lof_df.loc[
-                train_pre_lof_df["station_key"].astype(str) == station, "record_id"
-            ]
-            .astype(str)
-            .unique()
-        )
-        v_mat = np.vstack(
-            [spectra_values_by_series[series_lookup[(rid, "V")]] for rid in station_records]
-        )
-        h1_mat = np.vstack(
-            [spectra_values_by_series[series_lookup[(rid, "H1")]] for rid in station_records]
-        )
-        h2_mat = np.vstack(
-            [spectra_values_by_series[series_lookup[(rid, "H2")]] for rid in station_records]
-        )
-
-        valid_trios = np.isfinite(v_mat) & np.isfinite(h1_mat) & np.isfinite(h2_mat)
-        support = valid_trios.sum(axis=0).astype(np.int64)
+        station_mask = station_keys == station
+        support = valid_trios[station_mask].sum(axis=0).astype(np.int64)
         if np.any(support == 0):
             first_zero = int(np.flatnonzero(support == 0)[0])
             missing_period = float(selected_periods[first_zero])
@@ -965,19 +1044,55 @@ def build_training_spectral_profiles(
                 f"Falta completa de suporte espectral para a estação '{station}' "
                 f"no período {missing_period} s."
             )
-
-        v_mean = np.where(valid_trios, v_mat, 0.0).sum(axis=0) / support
-        h1_mean = np.where(valid_trios, h1_mat, 0.0).sum(axis=0) / support
-        h2_mean = np.where(valid_trios, h2_mat, 0.0).sum(axis=0) / support
-
-        hv_h1 = h1_mean / (v_mean + V2_HV_EPSILON)
-        hv_h2 = h2_mean / (v_mean + V2_HV_EPSILON)
-
         support_data[station] = support
-        rep_data["spectral_vert_means"][station] = v_mean
-        rep_data["spectral_horiz_means"][station] = 0.5 * (h1_mean + h2_mean)
-        rep_data["spectral_means"][station] = (v_mean + h1_mean + h2_mean) / 3.0
-        rep_data["spectral_coefs"][station] = 0.5 * (hv_h1 + hv_h2)
+
+    # 2. Positividade estrita apenas em trios simultaneamente válidos.
+    non_pos_mask = valid_trios & ((v_mat <= 0.0) | (h1_mat <= 0.0) | (h2_mat <= 0.0))
+    if np.any(non_pos_mask):
+        row_idx, col_idx = map(int, np.argwhere(non_pos_mask)[0])
+        raise ValueError(
+            f"Valor PSA não positivo em trio válido para o registro "
+            f"'{record_ids[row_idx]}' (estação '{station_keys[row_idx]}', "
+            f"período {float(selected_periods[col_idx])} s)."
+        )
+
+    safe_v = np.where(valid_trios, v_mat, 1.0)
+    safe_h1 = np.where(valid_trios, h1_mat, 1.0)
+    safe_h2 = np.where(valid_trios, h2_mat, 1.0)
+    log_v = np.log(safe_v)
+    log_h1 = np.log(safe_h1)
+    log_h2 = np.log(safe_h2)
+
+    log_hv = 0.5 * (log_h1 + log_h2) - log_v
+    y_means = (log_v + log_h1 + log_h2) / 3.0
+    y_horiz = 0.5 * (log_h1 + log_h2)
+    y_vert = log_v
+
+    # 3. OLS por período sobre as covariáveis de V2_MODEL_NUM_FEATURES em float64.
+    x_cov = ordered_df[list(config.V2_MODEL_NUM_FEATURES)].astype(np.float64).to_numpy(
+        dtype=np.float64
+    )
+    resid_means, resid_horiz, resid_vert = _fit_s2s_residuals_by_period(
+        x_cov, valid_trios, (y_means, y_horiz, y_vert), selected_periods
+    )
+
+    rep_data: dict[str, dict[str, np.ndarray]] = {rep: {} for rep in ALL_REPRESENTATIONS}
+    for station in stations:
+        station_mask = station_keys == station
+        st_valid = valid_trios[station_mask]
+        st_support = support_data[station]
+        rep_data["spectral_coefs"][station] = (
+            np.where(st_valid, log_hv[station_mask], 0.0).sum(axis=0) / st_support
+        )
+        rep_data["spectral_means"][station] = (
+            np.where(st_valid, resid_means[station_mask], 0.0).sum(axis=0) / st_support
+        )
+        rep_data["spectral_horiz_means"][station] = (
+            np.where(st_valid, resid_horiz[station_mask], 0.0).sum(axis=0) / st_support
+        )
+        rep_data["spectral_vert_means"][station] = (
+            np.where(st_valid, resid_vert[station_mask], 0.0).sum(axis=0) / st_support
+        )
 
     support_df = pd.DataFrame(support_data, index=period_index, columns=stations)
     profiles = {
@@ -989,6 +1104,75 @@ def build_training_spectral_profiles(
     return profiles, support_df
 
 
+def build_clustering_policy() -> dict[str, Any]:
+    """Retorna a política canônica de perfis espectrais e clusterização."""
+    return {
+        "profile_method": V2_PROFILE_METHOD,
+        "period_weighting": V2_PERIOD_WEIGHTING,
+        "scaling_policy": V2_SCALING_POLICY,
+        "n_init": int(V2_KMEANS_N_INIT),
+        "s2s_covariates": list(config.V2_MODEL_NUM_FEATURES),
+    }
+
+
+def compute_log_period_weights(periods: Any) -> np.ndarray:
+    """Calcula pesos sqrt(w_j) proporcionais à largura em ln(T) normalizados para média quadrática 1.
+
+    Parâmetros
+    ----------
+    periods:
+        Sequência unidimensional de períodos em segundos.
+
+    Retorno
+    -------
+    np.ndarray
+        Vetor ``float64`` com ``sqrt(w_j)`` (``[1.0]`` para ``N = 1``).
+
+    Exceções
+    --------
+    ValueError
+        Se a grade for vazia, não unidimensional, não finita, não positiva ou não
+        estritamente crescente.
+    """
+    arr = np.asarray(periods, dtype=np.float64)
+    if arr.ndim != 1 or arr.size == 0:
+        raise ValueError("A grade de períodos deve ser não vazia e unidimensional.")
+    if not np.all(np.isfinite(arr)) or np.any(arr <= 0.0):
+        raise ValueError("Todos os períodos devem ser finitos e estritamente positivos.")
+    if arr.size > 1 and np.any(np.diff(arr) <= 0.0):
+        raise ValueError("A grade de períodos deve ser estritamente crescente.")
+
+    if arr.size == 1:
+        return np.array([1.0], dtype=np.float64)
+
+    log_t = np.log(arr)
+    # Pontos médios em ln(T) com extrapolação simétrica de meio passo nas extremidades.
+    midpoints = 0.5 * (log_t[:-1] + log_t[1:])
+    left_edge = log_t[0] - 0.5 * (log_t[1] - log_t[0])
+    right_edge = log_t[-1] + 0.5 * (log_t[-1] - log_t[-2])
+    edges = np.concatenate(([left_edge], midpoints, [right_edge]))
+    delta_log_t = np.diff(edges)
+    total_span = float(np.sum(delta_log_t))
+    weights_sq = (delta_log_t / total_span) * float(arr.size)
+    return np.sqrt(weights_sq)
+
+
+def prepare_clustering_matrix(profile_df: pd.DataFrame) -> pd.DataFrame:
+    """Transpõe perfil (período × estação) para (estação × período) ponderado em sqrt(Delta ln T).
+
+    Não aplica MinMaxScaler nem qualquer reescalonamento individual por estação,
+    preservando a amplitude física de ln(H/V) e dos resíduos δS2S.
+
+    Exceções
+    --------
+    ValueError
+        Propagado de ``compute_log_period_weights`` se o índice de períodos for inválido.
+    """
+    weights = compute_log_period_weights(profile_df.index.to_numpy(dtype=np.float64))
+    weighted = profile_df.astype(np.float64).mul(weights, axis=0)
+    return weighted.T
+
+
 def fit_training_cluster_maps(
     profiles: dict[str, pd.DataFrame],
     *,
@@ -996,7 +1180,7 @@ def fit_training_cluster_maps(
     k_values: dict[str, int],
     random_state: int,
 ) -> dict[str, dict[str, int]]:
-    """Ajusta normalização individual por estação e KMeans somente sobre perfis de treino.
+    """Ajusta KMeans ponderado em sqrt(Delta ln T) somente sobre perfis de treino.
 
     Levanta ``ValueError`` se ``k < 1`` ou ``k`` exceder a quantidade de estações
     disponíveis no histórico de treino.
@@ -1010,21 +1194,16 @@ def fit_training_cluster_maps(
             raise ValueError(
                 f"K inválido ({k}) para '{rep}' com {n_stations} estações de treino."
             )
-        # Normaliza cada coluna (estação) individualmente para capturar a forma do perfil.
-        scaler = MinMaxScaler()
-        scaled = scaler.fit_transform(df_prof)
-        df_scaled_t = pd.DataFrame(
-            scaled, index=df_prof.index, columns=df_prof.columns
-        ).T
+        df_weighted_t = prepare_clustering_matrix(df_prof)
         kmeans = KMeans(
             n_clusters=k,
             random_state=int(random_state),
             n_init=V2_KMEANS_N_INIT,
         )
-        labels = kmeans.fit_predict(df_scaled_t)
+        labels = kmeans.fit_predict(df_weighted_t)
         cluster_maps[rep] = {
             str(station): int(label)
-            for station, label in zip(df_prof.columns, labels)
+            for station, label in zip(df_weighted_t.index, labels)
         }
     return cluster_maps
 
@@ -1217,7 +1396,7 @@ def prepare_v2_population(
                 "k_values": {rep: int(resolved_k_values[rep]) for rep in requested_reps},
                 "random_state": int(resolved_random_state),
                 "n_init": V2_KMEANS_N_INIT,
-                "hv_epsilon": V2_HV_EPSILON,
+                "clustering_policy": build_clustering_policy(),
                 "history_scope": "train_pre_lof",
                 "history_records_count": int(len(train_pre_lof_df)),
                 "history_stations_count": int(len(support_counts.columns)),
@@ -1287,7 +1466,7 @@ def prepare_v2_population(
                 for rep in requested_reps
             },
             "n_init": V2_KMEANS_N_INIT,
-            "hv_epsilon": V2_HV_EPSILON,
+            "clustering_policy": build_clustering_policy(),
         },
         "counts": counts,
     }
@@ -1796,7 +1975,6 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         "history_scope": clustering_diag["history_scope"],
         "lof_applied_to": "train_regression_only",
         "support_rule": "simultaneous_valid_V_H1_H2_trio_equal_weight",
-        "hv_epsilon": float(clustering_diag["hv_epsilon"]),
     }
 
     representations_payload: dict[str, dict[str, Any]] = {}
@@ -2588,5 +2766,20 @@ def format_preparation_summary(prepared: PreparedData) -> str:
                     f"(fração R={test_stratum['stratum_test_fraction_records']:.3f}, "
                     f"E={test_stratum['stratum_test_fraction_events']:.3f})"
                 )
+
+    clustering_diag = prepared.diagnostics.get("clustering")
+    if isinstance(clustering_diag, dict):
+        policy = clustering_diag.get("clustering_policy") or {}
+        k_values = clustering_diag.get("k_values") or {}
+        k_summary = ", ".join(f"{rep}={k}" for rep, k in k_values.items())
+        lines.append(
+            f"   -> Política de perfis/clusterização: "
+            f"perfil={policy.get('profile_method')}, "
+            f"ponderação={policy.get('period_weighting')}, "
+            f"escala={policy.get('scaling_policy')}, "
+            f"n_init={policy.get('n_init', clustering_diag.get('n_init'))}"
+        )
+        if k_summary:
+            lines.append(f"   -> Clusters configurados (K): {k_summary}")
 
     return "\n".join(lines)
