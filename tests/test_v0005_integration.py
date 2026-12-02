@@ -198,9 +198,11 @@ def test_v0005_snapshot_integrated_preparation_counts_split_profiles_and_hashes(
     ctx_dir = tmp_path / "v0005_context"
     save_experiment_context(prepared, ctx_dir)
     loaded_ctx = load_experiment_context(ctx_dir)
-    assert loaded_ctx.schema_version == "psa_v2_experiment_context_v3"
+    assert loaded_ctx.schema_version == "psa_v2_experiment_context_v4"
     assert loaded_ctx.publication_version == "v0005"
     assert loaded_ctx.analysis_magnitude_column == "gcmt_mw"
+    assert loaded_ctx.model_num_features == config.V2_MODEL_NUM_FEATURES
+    assert loaded_ctx.outlier_features == config.V2_OUTLIER_FEATURES
     reloaded_split_info = loaded_ctx.split["split_info"]
     assert reloaded_split_info["protocol_id"] == "known_stations_mw_stratified_v3"
     assert reloaded_split_info["protocol_version"] == "3.0"
@@ -421,10 +423,10 @@ def test_existing_v2_scientific_results_preserved_readonly_and_rejected():
     assert tracked_files, "Esperava artefatos v2 existentes em paper_1_results_revised/"
     hashes_before = {str(p): _sha256(p) for p in tracked_files}
 
-    with pytest.raises(ValueError, match="psa_v2_experiment_context_v2|incompatível|v3"):
+    with pytest.raises(ValueError, match="psa_v2_experiment_context_v3|incompatível|v4"):
         load_experiment_context(context_dir)
 
-    with pytest.raises(ValueError, match="psa_v2_model_binding_v2|incompatível|v3"):
+    with pytest.raises(ValueError, match="psa_v2_model_binding_v3|incompatível|v4"):
         load_pipelines(pipelines_dir, require_binding=True)
 
     hashes_after = {str(p): _sha256(p) for p in tracked_files}

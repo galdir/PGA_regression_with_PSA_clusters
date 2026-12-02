@@ -118,9 +118,13 @@ def test_persistence_seam1_roundtrip_preserves_split_hashes_profiles_and_maps(
     assert saved_direct.context_hash == saved.context_hash
     assert reloaded_direct.context_hash == saved.context_hash
 
-    assert reloaded.schema_version == "psa_v2_experiment_context_v3"
+    import config
+
+    assert reloaded.schema_version == "psa_v2_experiment_context_v4"
     assert reloaded.publication_version == "v0005"
     assert reloaded.analysis_magnitude_column == "gcmt_mw"
+    assert reloaded.model_num_features == config.V2_MODEL_NUM_FEATURES
+    assert reloaded.outlier_features == config.V2_OUTLIER_FEATURES
     assert reloaded.context_hash == saved.context_hash
     assert len(reloaded.input_hashes) == 7
     assert reloaded.input_hashes == prepared.diagnostics["input_hashes"]
@@ -237,6 +241,8 @@ def _recompute_manifest_hash(context_dir: Path, manifest_payload: dict[str, Any]
         "schema_version": str(manifest_payload["schema_version"]),
         "publication_version": str(manifest_payload["publication_version"]),
         "analysis_magnitude_column": str(manifest_payload["analysis_magnitude_column"]),
+        "model_num_features": list(manifest_payload["model_num_features"]),
+        "outlier_features": list(manifest_payload["outlier_features"]),
         "input_hashes": dict(sorted(manifest_payload["input_hashes"].items())),
         "config": manifest_payload["config"],
         "period_grid": [float(p) for p in manifest_payload["period_grid"]],
@@ -279,9 +285,13 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
     original_raw = manifest_path.read_text(encoding="utf-8")
     original_payload = json.loads(original_raw)
 
-    # 1) Contextos anteriores (v1 e v2) são rejeitados sem migração silenciosa
+    # 1) Contextos anteriores (v1, v2 e v3) são rejeitados sem migração silenciosa
     for legacy_idx, legacy_schema in enumerate(
-        ("psa_v2_experiment_context_v1", "psa_v2_experiment_context_v2")
+        (
+            "psa_v2_experiment_context_v1",
+            "psa_v2_experiment_context_v2",
+            "psa_v2_experiment_context_v3",
+        )
     ):
         legacy_dir = tmp_path / f"legacy_context_{legacy_idx}"
         legacy_dir.mkdir(parents=True)
@@ -411,11 +421,60 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
             ),
             r"Divergência",
         ),
+        (
+            lambda p: p.__setitem__(
+                "model_num_features", list(reversed(p["model_num_features"]))
+            ),
+            r"model_num_features",
+        ),
+        (
+            lambda p: p.__setitem__(
+                "outlier_features", list(reversed(p["outlier_features"]))
+            ),
+            r"outlier_features",
+        ),
+        (
+            lambda p: p.__setitem__("model_num_features", []),
+            r"model_num_features",
+        ),
+        (
+            lambda p: p.__setitem__(
+                "model_num_features", p["model_num_features"][:-1] + [p["model_num_features"][0]]
+            ),
+            r"model_num_features",
+        ),
+        (
+            lambda p: p.__setitem__("outlier_features", ["gcmt_mw", ""]),
+            r"outlier_features",
+        ),
     ]
     for mutator, pattern in tamper_rehash_cases:
         _write_tampered_rehashed(mutator)
         with pytest.raises(ValueError, match=pattern):
             load_experiment_context(context_dir)
+
+    # 4b) Omissão de model_num_features / outlier_features e reordenação sem recálculo de hash
+    for missing_key in ("model_num_features", "outlier_features"):
+        tampered_missing = copy.deepcopy(original_payload)
+        tampered_missing.pop(missing_key, None)
+        manifest_path.write_text(
+            json.dumps(tampered_missing, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match=missing_key):
+            load_experiment_context(context_dir)
+
+    # 4b) Reordenação sem recálculo de hash também é rejeitada
+    tampered_no_rehash = copy.deepcopy(original_payload)
+    tampered_no_rehash["model_num_features"] = list(
+        reversed(tampered_no_rehash["model_num_features"])
+    )
+    manifest_path.write_text(
+        json.dumps(tampered_no_rehash, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=r"context_hash|model_num_features"):
+        load_experiment_context(context_dir)
 
     # 5) Chamada direta a save_experiment_context com instância adulterada também falha
     tampered_split = copy.deepcopy(saved.split)
@@ -423,6 +482,11 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
     tampered_ctx = replace(saved, split=tampered_split)
     with pytest.raises(ValueError, match="test_mw_within_train_envelope"):
         save_experiment_context(tampered_ctx, tmp_path / "tampered_direct_save")
+
+    reordered_features = list(reversed(saved.model_num_features))
+    tampered_features_ctx = replace(saved, model_num_features=reordered_features)
+    with pytest.raises(ValueError, match="model_num_features"):
+        save_experiment_context(tampered_features_ctx, tmp_path / "tampered_direct_features")
 
     # 6) Adulteração em artefato associado (support_counts.csv) também é detectada
     manifest_path.write_text(original_raw, encoding="utf-8")
@@ -432,7 +496,7 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
     support_df.to_csv(support_path, index_label="period_s")
     with pytest.raises(ValueError, match="context_hash"):
         load_experiment_context(context_dir)
-    assert original_payload["schema_version"] == "psa_v2_experiment_context_v3"
+    assert original_payload["schema_version"] == "psa_v2_experiment_context_v4"
 
 
 def test_persistence_seam2_trace_contributing_records_from_hashes_and_mask(
@@ -558,10 +622,13 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
     assert "Dummy with PSA clusters_spectral_means" in loaded
 
     # Diagnóstico de incompatibilidade por protocolo, alvo racional, semente, magnitude, envelope ou context_hash
+    import config
+
     binding = build_model_binding(reloaded, cluster_col="clusters_spectral_means")
     env = reloaded.split["split_info"]["magnitude_envelope"]
-    assert binding["binding_schema_version"] == "psa_v2_model_binding_v3"
-    assert binding["context_schema_version"] == "psa_v2_experiment_context_v3"
+    assert binding["binding_schema_version"] == "psa_v2_model_binding_v4"
+    assert binding["context_schema_version"] == "psa_v2_experiment_context_v4"
+    assert binding["model_num_features"] == config.V2_MODEL_NUM_FEATURES
     assert binding["split_protocol"]["protocol_id"] == "known_stations_mw_stratified_v3"
     assert binding["split_protocol"]["protocol_version"] == "3.0"
     assert (
@@ -636,6 +703,22 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
             lambda m: m["split_protocol"].__setitem__("train_pre_lof_mw_range", [5.8]),
             r"train_pre_lof_mw_range",
         ),
+        (
+            lambda m: m.pop("model_num_features", None),
+            r"model_num_features",
+        ),
+        (
+            lambda m: m.__setitem__("model_num_features", []),
+            r"model_num_features",
+        ),
+        (
+            lambda m: m.__setitem__("model_num_features", ["gcmt_mw", ""]),
+            r"model_num_features",
+        ),
+        (
+            lambda m: m.__setitem__("model_num_features", ["gcmt_mw", "gcmt_mw"]),
+            r"model_num_features",
+        ),
     ]
     for mutator, pattern in structural_cases:
         tampered = json.loads(original_meta_raw)
@@ -643,6 +726,14 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
         meta_path.write_text(json.dumps(tampered, indent=2), encoding="utf-8")
         with pytest.raises(ValueError, match=pattern):
             load_pipelines(str(bound_dir), require_binding=True)
+
+    # Divergência posicional de model_num_features contra o contexto é diagnosticada ANTES de context_hash
+    reordered_meta = json.loads(original_meta_raw)
+    reordered_meta["model_num_features"] = list(reversed(reordered_meta["model_num_features"]))
+    reordered_meta["context_hash"] = "0" * 64
+    meta_path.write_text(json.dumps(reordered_meta, indent=2), encoding="utf-8")
+    with pytest.raises(ValueError, match="model_num_features"):
+        load_pipelines(str(bound_dir), experiment_context=reloaded, require_binding=True)
 
     # Divergência de train_pre_lof_mw_range contra o contexto é diagnosticada ANTES de context_hash
     divergent_range = json.loads(original_meta_raw)
@@ -661,8 +752,12 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
     with pytest.raises(ValueError, match="(?i)target_test_ratio_rational|alvo"):
         load_pipelines(str(bound_dir), experiment_context=reloaded, require_binding=True)
 
-    # Vínculos anteriores (v1 e v2) são rejeitados com orientação de regeneração e retreinamento
-    for legacy_version in ("psa_v2_model_binding_v1", "psa_v2_model_binding_v2"):
+    # Vínculos anteriores (v1, v2 e v3) são rejeitados com orientação de regeneração e retreinamento
+    for legacy_version in (
+        "psa_v2_model_binding_v1",
+        "psa_v2_model_binding_v2",
+        "psa_v2_model_binding_v3",
+    ):
         legacy_meta = json.loads(original_meta_raw)
         legacy_meta["binding_schema_version"] = legacy_version
         if legacy_version == "psa_v2_model_binding_v1":

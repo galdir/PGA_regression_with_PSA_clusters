@@ -44,7 +44,7 @@ SUPPORTED_INVALID_REASON_CODES = frozenset({"temporal_resolution", "tail_sensiti
 V2_PERIOD_RANGE: tuple[float, float] = (0.1, 2.0)
 V2_HV_EPSILON = 1e-9
 V2_KMEANS_N_INIT = 10
-EXPERIMENT_CONTEXT_SCHEMA_VERSION = "psa_v2_experiment_context_v3"
+EXPERIMENT_CONTEXT_SCHEMA_VERSION = "psa_v2_experiment_context_v4"
 EXPERIMENT_CONTEXT_FILENAME = "experiment_context.json"
 
 CLUSTER_COL_TO_REP: dict[str, str] = {
@@ -1320,6 +1320,8 @@ class ExperimentContext:
     context_hash: str
     publication_version: str
     analysis_magnitude_column: str
+    model_num_features: list[str]
+    outlier_features: list[str]
     input_hashes: dict[str, str]
     config: dict[str, Any]
     period_grid: list[float]
@@ -1331,11 +1333,50 @@ class ExperimentContext:
     cluster_maps: dict[str, dict[str, int]]
 
 
+def _validate_feature_list(
+    value: Any,
+    *,
+    field_name: str,
+    expected: list[str] | None = None,
+    source_name: str = "contexto de experimento",
+) -> list[str]:
+    """Valida lista de atributos não vazia, sem duplicatas e opcionalmente na ordem canônica."""
+    if not isinstance(value, list) or not value:
+        raise ValueError(
+            f"Campo '{field_name}' inválido em '{source_name}': "
+            "esperado lista não vazia de strings não vazias."
+        )
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(
+                f"Campo '{field_name}' inválido em '{source_name}': "
+                f"elemento inválido {item!r}; esperado string não vazia."
+            )
+        if item in seen:
+            raise ValueError(
+                f"Campo '{field_name}' inválido em '{source_name}': "
+                f"atributo duplicado {item!r}."
+            )
+        seen.add(item)
+        normalized.append(item)
+
+    if expected is not None and normalized != list(expected):
+        raise ValueError(
+            f"Conjunto/ordem posicional de '{field_name}' incompatível em '{source_name}': "
+            f"recebido {normalized!r}, esperado {list(expected)!r}."
+        )
+    return normalized
+
+
 def _compute_context_hash(
     *,
     schema_version: str,
     publication_version: str,
     analysis_magnitude_column: str,
+    model_num_features: list[str],
+    outlier_features: list[str],
     input_hashes: dict[str, str],
     config_payload: dict[str, Any],
     period_grid: list[float],
@@ -1349,6 +1390,8 @@ def _compute_context_hash(
         "schema_version": schema_version,
         "publication_version": publication_version,
         "analysis_magnitude_column": analysis_magnitude_column,
+        "model_num_features": list(model_num_features),
+        "outlier_features": list(outlier_features),
         "input_hashes": dict(sorted(input_hashes.items())),
         "config": config_payload,
         "period_grid": [float(p) for p in period_grid],
@@ -1684,12 +1727,22 @@ def _validate_split_protocol_payload(
 
 
 def _validate_context_compatibility(context: ExperimentContext) -> None:
-    """Garante que um ``ExperimentContext`` em memória pertence ao protocolo v3 vigente."""
+    """Garante que um ``ExperimentContext`` em memória pertence ao protocolo v4 vigente."""
     if context.schema_version != EXPERIMENT_CONTEXT_SCHEMA_VERSION:
         raise ValueError(
             f"Versão de esquema incompatível no contexto: {context.schema_version!r} "
             f"(esperado {EXPERIMENT_CONTEXT_SCHEMA_VERSION!r})."
         )
+    _validate_feature_list(
+        context.model_num_features,
+        field_name="model_num_features",
+        expected=config.V2_MODEL_NUM_FEATURES,
+    )
+    _validate_feature_list(
+        context.outlier_features,
+        field_name="outlier_features",
+        expected=config.V2_OUTLIER_FEATURES,
+    )
     _validate_split_protocol_payload(
         context.split,
         context.config,
@@ -1763,6 +1816,16 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
 
     config_payload = dict(prepared.diagnostics.get("config", {}))
     analysis_mag = str(prepared.diagnostics["analysis_magnitude_column"])
+    model_num_features = _validate_feature_list(
+        list(config.V2_MODEL_NUM_FEATURES),
+        field_name="model_num_features",
+        expected=config.V2_MODEL_NUM_FEATURES,
+    )
+    outlier_features = _validate_feature_list(
+        list(config.V2_OUTLIER_FEATURES),
+        field_name="outlier_features",
+        expected=config.V2_OUTLIER_FEATURES,
+    )
     _validate_split_protocol_payload(
         split_payload,
         config_payload,
@@ -1783,6 +1846,8 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         schema_version=EXPERIMENT_CONTEXT_SCHEMA_VERSION,
         publication_version=publication_version,
         analysis_magnitude_column=analysis_mag,
+        model_num_features=model_num_features,
+        outlier_features=outlier_features,
         input_hashes=input_hashes,
         config_payload=config_payload,
         period_grid=period_grid,
@@ -1798,6 +1863,8 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         context_hash=context_hash,
         publication_version=publication_version,
         analysis_magnitude_column=analysis_mag,
+        model_num_features=model_num_features,
+        outlier_features=outlier_features,
         input_hashes=input_hashes,
         config=config_payload,
         period_grid=period_grid,
@@ -1827,6 +1894,8 @@ def save_experiment_context(
             schema_version=ctx.schema_version,
             publication_version=ctx.publication_version,
             analysis_magnitude_column=ctx.analysis_magnitude_column,
+            model_num_features=ctx.model_num_features,
+            outlier_features=ctx.outlier_features,
             input_hashes=ctx.input_hashes,
             config_payload=ctx.config,
             period_grid=ctx.period_grid,
@@ -1863,6 +1932,8 @@ def save_experiment_context(
         "context_hash": ctx.context_hash,
         "publication_version": ctx.publication_version,
         "analysis_magnitude_column": ctx.analysis_magnitude_column,
+        "model_num_features": list(ctx.model_num_features),
+        "outlier_features": list(ctx.outlier_features),
         "input_hashes": ctx.input_hashes,
         "config": ctx.config,
         "period_grid": ctx.period_grid,
@@ -1920,6 +1991,8 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         "context_hash",
         "publication_version",
         "analysis_magnitude_column",
+        "model_num_features",
+        "outlier_features",
         "input_hashes",
         "config",
         "period_grid",
@@ -1932,6 +2005,17 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         raise ValueError(
             f"Contexto de experimento incompleto; campos ausentes: {missing_keys}."
         )
+
+    model_num_features = _validate_feature_list(
+        payload["model_num_features"],
+        field_name="model_num_features",
+        source_name=str(manifest_path),
+    )
+    outlier_features = _validate_feature_list(
+        payload["outlier_features"],
+        field_name="outlier_features",
+        source_name=str(manifest_path),
+    )
 
     config_payload = dict(payload["config"])
     split_payload = dict(payload["split"])
@@ -1963,6 +2047,8 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         schema_version=str(payload["schema_version"]),
         publication_version=str(payload["publication_version"]),
         analysis_magnitude_column=str(payload["analysis_magnitude_column"]),
+        model_num_features=model_num_features,
+        outlier_features=outlier_features,
         input_hashes={str(k): str(v) for k, v in payload["input_hashes"].items()},
         config_payload=dict(payload["config"]),
         period_grid=[float(p) for p in payload["period_grid"]],
@@ -1977,6 +2063,18 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
             "Integridade do contexto de experimento violada: context_hash divergente."
         )
 
+    _validate_feature_list(
+        model_num_features,
+        field_name="model_num_features",
+        expected=config.V2_MODEL_NUM_FEATURES,
+        source_name=str(manifest_path),
+    )
+    _validate_feature_list(
+        outlier_features,
+        field_name="outlier_features",
+        expected=config.V2_OUTLIER_FEATURES,
+        source_name=str(manifest_path),
+    )
     _validate_split_protocol_payload(
         split_payload,
         config_payload,
@@ -1988,6 +2086,8 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         context_hash=str(payload["context_hash"]),
         publication_version=str(payload["publication_version"]),
         analysis_magnitude_column=str(payload["analysis_magnitude_column"]),
+        model_num_features=model_num_features,
+        outlier_features=outlier_features,
         input_hashes={str(k): str(v) for k, v in payload["input_hashes"].items()},
         config=dict(payload["config"]),
         period_grid=[float(p) for p in payload["period_grid"]],
@@ -2115,7 +2215,7 @@ def assign_clusters_from_context(
     return out
 
 
-MODEL_BINDING_SCHEMA_VERSION = "psa_v2_model_binding_v3"
+MODEL_BINDING_SCHEMA_VERSION = "psa_v2_model_binding_v4"
 
 
 def _build_split_protocol_binding(context: ExperimentContext) -> dict[str, Any]:
@@ -2184,6 +2284,7 @@ def validate_binding_structure(
         "context_hash",
         "publication_version",
         "analysis_magnitude_column",
+        "model_num_features",
         "split_protocol",
         "input_hashes",
     }
@@ -2194,6 +2295,12 @@ def validate_binding_structure(
             f"(campos ausentes: {missing}). Regenere o contexto com "
             "prepare_data(use_v2=True) e re-treine os modelos vinculados."
         )
+
+    _validate_feature_list(
+        binding["model_num_features"],
+        field_name="model_num_features",
+        source_name=source_name,
+    )
 
     proto = binding.get("split_protocol")
     required_proto = {
@@ -2268,6 +2375,7 @@ def build_model_binding(
         "context_hash": context.context_hash,
         "publication_version": context.publication_version,
         "analysis_magnitude_column": context.analysis_magnitude_column,
+        "model_num_features": list(context.model_num_features),
         "split_protocol": _build_split_protocol_binding(context),
         "input_hashes": dict(context.input_hashes),
         "cluster_column": resolved_col,
@@ -2351,6 +2459,12 @@ def validate_model_binding(
             "Magnitude de análise incompatível entre modelo "
             f"({binding.get('analysis_magnitude_column')!r}) e contexto "
             f"({context.analysis_magnitude_column!r})."
+        )
+    if binding.get("model_num_features") != context.model_num_features:
+        raise ValueError(
+            "Conjunto/ordem posicional de 'model_num_features' incompatível entre modelo "
+            f"({binding.get('model_num_features')!r}) e contexto "
+            f"({context.model_num_features!r})."
         )
     if binding.get("input_hashes") != context.input_hashes:
         raise ValueError(
