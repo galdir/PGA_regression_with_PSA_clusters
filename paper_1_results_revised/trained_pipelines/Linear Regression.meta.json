@@ -1,12 +1,12 @@
 {
-  "binding_schema_version": "psa_v2_model_binding_v2",
-  "context_schema_version": "psa_v2_experiment_context_v2",
-  "context_hash": "77bea8e4c5328db13341d871e9c24a29d4c53620fb34283a67fd0a64916057c8",
+  "binding_schema_version": "psa_v2_model_binding_v3",
+  "context_schema_version": "psa_v2_experiment_context_v3",
+  "context_hash": "e6fd239cc830eeaf95c36cbff979a04a01f835241dc4a845a20a7977c57cf5c5",
   "publication_version": "v0005",
   "analysis_magnitude_column": "gcmt_mw",
   "split_protocol": {
-    "protocol_id": "known_stations_mw_stratified_v2",
-    "protocol_version": "2.0",
+    "protocol_id": "known_stations_mw_stratified_v3",
+    "protocol_version": "3.0",
     "target_test_ratio_rational": {
       "numerator": 1,
       "denominator": 5,
@@ -26,6 +26,11 @@
       "max_event_stratum_dev",
       "sum_event_stratum_dev",
       "total_event_dev"
+    ],
+    "magnitude_envelope_policy": "at_least_one_min_and_max_in_train",
+    "train_pre_lof_mw_range": [
+      5.6,
+      8.2
     ]
   },
   "input_hashes": {
