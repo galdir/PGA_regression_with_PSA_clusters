@@ -1,7 +1,7 @@
 {
-  "binding_schema_version": "psa_v2_model_binding_v4",
-  "context_schema_version": "psa_v2_experiment_context_v4",
-  "context_hash": "0b2ef68cf0b3cf647d4890a5dce70b08265408a5634c929e2bdf5f367434cfa9",
+  "binding_schema_version": "psa_v2_model_binding_v5",
+  "context_schema_version": "psa_v2_experiment_context_v5",
+  "context_hash": "5a172ac76d827d8829eacbd6ae60d504f2edc02573f831d324b07417cfd826af",
   "publication_version": "v0005",
   "analysis_magnitude_column": "gcmt_mw",
   "model_num_features": [
@@ -11,6 +11,19 @@
     "log_depth",
     "source_off_shore"
   ],
+  "clustering_policy": {
+    "profile_method": "log_hv_and_gmpe_ols_s2s_v1",
+    "period_weighting": "sqrt_delta_log_period",
+    "scaling_policy": "none",
+    "n_init": 50,
+    "s2s_covariates": [
+      "gcmt_mw",
+      "log_hypocentral_distance",
+      "calculated_hypocentral_distance",
+      "log_depth",
+      "source_off_shore"
+    ]
+  },
   "split_protocol": {
     "protocol_id": "known_stations_mw_stratified_v3",
     "protocol_version": "3.0",
@@ -53,7 +66,8 @@
   "representation_binding": {
     "representation": "spectral_horiz_means",
     "cluster_column": "clusters_spectral_horiz_means",
-    "k": 4,
+    "profile_method": "gmpe_ols_s2s_residual",
+    "k": 2,
     "random_state": 42
   }
 }
