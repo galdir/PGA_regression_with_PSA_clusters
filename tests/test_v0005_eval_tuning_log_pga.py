@@ -258,6 +258,59 @@ def test_tuners_optimize_neg_log_rmse_and_build_rf_keeps_ttr(tuner_name: str):
         assert isinstance(rf_pipe.named_steps["model"], TransformedTargetRegressor)
 
 
+def test_tune_xgboost_optimizes_n_estimators_without_early_stopping_leakage():
+    """tune_xgboost otimiza n_estimators no espaço recalibrado e bate exatamente com GroupKFold fixo."""
+    import xgboost as xgb
+    from sklearn.model_selection import GroupKFold, cross_val_score
+    from sklearn.pipeline import Pipeline
+
+    import modeling
+
+    X_train, y_train, groups, preprocessor = _make_log_scale_tuning_data()
+    study = modeling.tune_xgboost(X_train, y_train, groups, preprocessor, n_trials=3, random_state=42)
+    params = study.best_params
+
+    assert 50 <= params["n_estimators"] <= 800
+    assert 5e-3 <= params["learning_rate"] <= 0.2
+    assert 1 <= params["max_depth"] <= 6
+    assert 0.5 <= params["subsample"] <= 1.0
+    assert 0.6 <= params["colsample_bytree"] <= 1.0
+    assert 1 <= params["min_child_weight"] <= 50
+    assert 1e-4 <= params["gamma"] <= 1.0
+    assert 1e-3 <= params["reg_alpha"] <= 10.0
+    assert 1e-2 <= params["reg_lambda"] <= 100.0
+
+    # Valida que o score reportado equivale à CV honesta com n_estimators fixo (sem ES na validação)
+    check_pipe = Pipeline(
+        [
+            ("preprocessor", preprocessor),
+            (
+                "model",
+                xgb.XGBRegressor(
+                    objective="reg:squarederror",
+                    random_state=42,
+                    n_jobs=-1,
+                    **params,
+                ),
+            ),
+        ]
+    )
+    expected_score = cross_val_score(
+        check_pipe,
+        X_train,
+        np.log(y_train.to_numpy()),
+        cv=GroupKFold(n_splits=5),
+        groups=groups,
+        scoring="neg_root_mean_squared_error",
+    ).mean()
+    assert study.best_value == pytest.approx(expected_score, abs=1e-6)
+
+    # Garante compatibilidade direta com build_xgboost
+    final_pipe = modeling.build_xgboost(preprocessor, **params)
+    final_pipe.fit(X_train, y_train)
+    assert np.all(final_pipe.predict(X_train) > 0)
+
+
 @pytest.mark.parametrize("tuner_name", ["tune_random_forest", "tune_xgboost", "tune_dnn"])
 @pytest.mark.parametrize("bad_val", [0.0, -5.0, np.nan, np.inf])
 def test_tuners_reject_nonpositive_or_nonfinite_y_train(tuner_name: str, bad_val: float):

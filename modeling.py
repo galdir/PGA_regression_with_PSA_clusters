@@ -225,8 +225,14 @@ def tune_random_forest(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Ser
 def tune_xgboost(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series, 
                  preprocessor: ColumnTransformer, n_trials: int = 300, random_state: int = 42):
     """
-    Executa a busca de hiperparâmetros para o XGBoost usando Optuna e GroupKFold 
+    Executa a busca de hiperparâmetros para o XGBoost usando Optuna e GroupKFold
     (agrupando pelos IDs dos terremotos para evitar Data Leakage) diretamente em log(PGA).
+
+    O número de árvores (``n_estimators``) é otimizado diretamente como hiperparâmetro
+    na validação cruzada — sem early stopping sobre o fold de validação — para eliminar
+    o viés otimista de parada antecipada e avaliar exatamente a configuração treinada
+    em ``main.py``. Não utiliza pruning intermediário devido à alta variância entre
+    folds agrupados por evento sísmico.
 
     Espera ``y_train`` em escala linear com valores finitos e estritamente positivos
     (``> 0``), levantando ``ValueError`` caso contrário antes de aplicar ``np.log``.
@@ -236,79 +242,42 @@ def tune_xgboost(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series,
     def objective(trial):
         param = {
             'objective': 'reg:squarederror',
-            'n_estimators': 2000, # Fixado em um valor alto; o early_stopping decide a parada
-            'learning_rate': trial.suggest_float('learning_rate',  1e-4, 0.05, log=True), # Força um aprendizado mais lento (mais árvores)
-            'max_depth': trial.suggest_int('max_depth', 2, 20), # Limita a profundidade para evitar overfit nas folhas
-            'subsample': trial.suggest_float('subsample', 0.3, 1.0),
-            'colsample_bytree': trial.suggest_float('colsample_bytree', 0.3, 1.0),
-            'min_child_weight': trial.suggest_int('min_child_weight', 0, 25),
+            'n_estimators': trial.suggest_int('n_estimators', 50, 800),
+            'learning_rate': trial.suggest_float('learning_rate', 5e-3, 0.2, log=True),
+            'max_depth': trial.suggest_int('max_depth', 1, 6),
+            'subsample': trial.suggest_float('subsample', 0.5, 1.0),
+            'colsample_bytree': trial.suggest_float('colsample_bytree', 0.6, 1.0),
+            'min_child_weight': trial.suggest_int('min_child_weight', 1, 50),
             'gamma': trial.suggest_float('gamma', 1e-4, 1.0, log=True),
             'reg_alpha': trial.suggest_float('reg_alpha', 1e-3, 10.0, log=True),
-            'reg_lambda': trial.suggest_float('reg_lambda', 1e-3, 10.0, log=True),
-            'early_stopping_rounds': 50,
+            'reg_lambda': trial.suggest_float('reg_lambda', 1e-2, 100.0, log=True),
             'random_state': random_state,
             'n_jobs': -1,
         }
 
-        gkf = GroupKFold(n_splits=5)
-        rmses = []
-        best_iterations = []
-        
-        # Loop manual para avaliar o erro diretamente em log(PGA) e usar Pruning (Optuna)
-        for step, (train_idx, val_idx) in enumerate(gkf.split(X_train, y_train, groups=groups)):
-            X_train_fold = X_train.iloc[train_idx]
-            X_val_fold = X_train.iloc[val_idx]
-            
-            # Evita Data Leakage processando separadamente
-            X_train_processed = preprocessor.fit_transform(X_train_fold)
-            X_val_processed = preprocessor.transform(X_val_fold)
-            
-            y_train_fold_log = y_train_log[train_idx]
-            y_val_fold_log = y_train_log[val_idx]
-            
-            model = xgb.XGBRegressor(**param)
-            
-            # Treinamento com Early Stopping (Validação acompanhando cada fold)
-            model.fit(
-                X_train_processed, y_train_fold_log,
-                eval_set=[(X_val_processed, y_val_fold_log)],
-                verbose=False
-            )
-            
-            # Calcula o RMSE diretamente no espaço logarítmico
-            preds_log = model.predict(X_val_processed)
-            rmses.append(root_mean_squared_error(y_val_fold_log, preds_log))
-            best_iterations.append(model.best_iteration)
-            
-            # Reporta a média atual para o Optuna; aborta a Trial se for ruim demais
-            trial.report(-np.mean(rmses), step=step)
-            if trial.should_prune():
-                raise optuna.TrialPruned()
-                
-        # Registra a média do melhor número de árvores dessa trial.
-        # Adicionamos 10% a mais (multiplicando por 1.1) porque no main.py 
-        # o modelo final vai treinar com 100% dos dados (e não apenas os 80% do fold).
-        # Logo, ele precisa de ligeiramente mais árvores para convergir.
-        # trial.set_user_attr("optimal_trees", int(np.mean(best_iterations) * 1.1))
-        trial.set_user_attr("optimal_trees", int(np.mean(best_iterations)))
-        return -np.mean(rmses)
+        pipeline = Pipeline(steps=[
+            ('preprocessor', preprocessor),
+            ('model', xgb.XGBRegressor(**param))
+        ])
 
-    # Adiciona Sampler determinístico e Pruner (ignora as primeiras 5 trials do estudo antes de começar a podar)
+        gkf = GroupKFold(n_splits=5)
+        score = cross_val_score(
+            pipeline,
+            X_train,
+            y_train_log,
+            cv=gkf,
+            groups=groups,
+            scoring='neg_root_mean_squared_error',
+        ).mean()
+        return score
+
+    # TPESampler com semente fixa para reprodutibilidade; sem pruner pois folds
+    # agrupados por evento sísmico apresentam variância alta entre si.
     sampler = optuna.samplers.TPESampler(seed=random_state)
-    pruner = optuna.pruners.MedianPruner(n_startup_trials=5, n_warmup_steps=3)
-    
-    study = optuna.create_study(direction='maximize', sampler=sampler, pruner=pruner)
+    study = optuna.create_study(direction='maximize', sampler=sampler)
     study.optimize(objective, n_trials=n_trials)
-    
-    # Envolvemos o Study para sobrescrever e injetar o n_estimators dinâmico ótimo
-    # Assim o run_tuning.py salva o arquivo JSON corretamente sem precisar ser modificado.
-    class StudyWrapper:
-        def __init__(self, study):
-            self.best_value = study.best_value
-            self.best_params = study.best_params.copy()
-            self.best_params['n_estimators'] = study.best_trial.user_attrs.get("optimal_trees", 500)
-            
-    return StudyWrapper(study)
+
+    return study
 
 
 def tune_dnn(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series, 

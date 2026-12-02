@@ -1,13 +1,13 @@
 {
     "objective_metric": "neg_log_rmse",
-    "best_score_neg_log_rmse": -0.8074984993456245,
+    "best_score_neg_log_rmse": -0.8039341654620745,
     "best_params": {
         "n_hidden_layers": 1,
-        "n_neurons": 152,
-        "learning_rate": 0.00855502294001493,
+        "n_neurons": 413,
+        "learning_rate": 0.0049210082982703756,
         "optimizer": "nesterov",
-        "activation": "relu",
-        "dropout_rate": 0.4,
-        "optimal_epochs": 18
+        "activation": "swish",
+        "dropout_rate": 0.5,
+        "optimal_epochs": 17
     }
 }
