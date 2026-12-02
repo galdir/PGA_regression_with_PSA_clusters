@@ -23,10 +23,12 @@ def _make_controlled_experiment(tmp_path: Path) -> tuple[Any, Path, Path]:
     """Cria publicação controlada com 4 estratos e LOF removendo 1 registro de treino."""
     periods = [0.1, 0.5, 1.0, 2.0]
     pga_rows = [
-        # Estrato 1: Mw <= 6.08 (EV2 é forçado ao treino por ser o único com STA4)
+        # Estrato 1: Mw <= 6.08 (EV1 é mínimo global, EV2 é forçado ao treino por STA4, EV1B pode ir ao teste)
         _make_pga_row("EV1/STA1_01", "EV1", "STA1", "STA1_01", gcmt_mw=5.8, pga=10.0),
         _make_pga_row("EV1/STA2_01", "EV1", "STA2", "STA2_01", gcmt_mw=5.8, pga=11.0),
         _make_pga_row("EV1/STA3_01", "EV1", "STA3", "STA3_01", gcmt_mw=5.8, pga=12.0),
+        _make_pga_row("EV1B/STA1_01", "EV1B", "STA1", "STA1_01", gcmt_mw=5.9, pga=12.5),
+        _make_pga_row("EV1B/STA2_01", "EV1B", "STA2", "STA2_01", gcmt_mw=5.9, pga=12.8),
         _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", gcmt_mw=6.0, pga=13.0),
         _make_pga_row("EV2/STA2_01", "EV2", "STA2", "STA2_01", gcmt_mw=6.0, pga=14.0),
         # Outlier extremo em PGA para ser removido pelo LOF sem sair do histórico pré-LOF
@@ -109,7 +111,14 @@ def test_persistence_seam1_roundtrip_preserves_split_hashes_profiles_and_maps(
     saved = save_experiment_context(prepared, context_dir)
     reloaded = load_experiment_context(context_dir)
 
-    assert reloaded.schema_version == "psa_v2_experiment_context_v2"
+    # Chamada direta com instância de ExperimentContext também valida e preserva integralmente
+    direct_dir = tmp_path / "saved_context_direct"
+    saved_direct = save_experiment_context(reloaded, direct_dir)
+    reloaded_direct = load_experiment_context(direct_dir)
+    assert saved_direct.context_hash == saved.context_hash
+    assert reloaded_direct.context_hash == saved.context_hash
+
+    assert reloaded.schema_version == "psa_v2_experiment_context_v3"
     assert reloaded.publication_version == "v0005"
     assert reloaded.analysis_magnitude_column == "gcmt_mw"
     assert reloaded.context_hash == saved.context_hash
@@ -123,8 +132,11 @@ def test_persistence_seam1_roundtrip_preserves_split_hashes_profiles_and_maps(
 
     # Identidade do protocolo, faixas com fechamento, alvo racional, desempate e controles numéricos
     split_info = reloaded.split["split_info"]
-    assert split_info["protocol_id"] == "known_stations_mw_stratified_v2"
-    assert split_info["protocol_version"] == "2.0"
+    assert split_info["protocol_id"] == "known_stations_mw_stratified_v3"
+    assert split_info["protocol_version"] == "3.0"
+    assert split_info["magnitude_envelope"] == prepared.split_info["magnitude_envelope"]
+    assert split_info["train_event_ids"] == reloaded.split["train_event_ids"]
+    assert split_info["test_event_ids"] == reloaded.split["test_event_ids"]
     assert split_info["target_test_ratio"] == pytest.approx(0.2)
     assert split_info["target_test_ratio_rational"] == {
         "numerator": 1,
@@ -197,39 +209,110 @@ def test_persistence_seam1_roundtrip_preserves_split_hashes_profiles_and_maps(
         assert rep_meta["cluster_map"] == prepared.cluster_maps[rep]
 
 
+def _recompute_manifest_hash(context_dir: Path, manifest_payload: dict[str, Any]) -> str:
+    """Recalcula o SHA-256 canônico de um contexto em disco para testes de adulteração."""
+    import hashlib
+    import json
+
+    support_df = pd.read_csv(
+        context_dir / "support_counts.csv",
+        index_col="period_s",
+        float_precision="round_trip",
+    )
+    profiles: dict[str, pd.DataFrame] = {}
+    reps: dict[str, dict[str, Any]] = {}
+    for rep, meta in sorted(manifest_payload["representations"].items()):
+        profile_file = meta.get("profile_file", f"profile_{rep}.csv")
+        profiles[rep] = pd.read_csv(
+            context_dir / profile_file,
+            index_col="period_s",
+            float_precision="round_trip",
+        )
+        reps[rep] = {
+            k: v
+            for k, v in meta.items()
+            if k not in {"profile_file", "support_file"}
+        }
+    canonical = {
+        "schema_version": str(manifest_payload["schema_version"]),
+        "publication_version": str(manifest_payload["publication_version"]),
+        "analysis_magnitude_column": str(manifest_payload["analysis_magnitude_column"]),
+        "input_hashes": dict(sorted(manifest_payload["input_hashes"].items())),
+        "config": manifest_payload["config"],
+        "period_grid": [float(p) for p in manifest_payload["period_grid"]],
+        "history_policy": manifest_payload["history_policy"],
+        "split": manifest_payload["split"],
+        "representations": reps,
+        "support_counts": {
+            "columns": [str(c) for c in support_df.columns],
+            "values": [[int(v) for v in row] for row in support_df.to_numpy()],
+        },
+        "profiles": {
+            rep: {
+                "columns": [str(c) for c in profiles[rep].columns],
+                "values": [[float(v) for v in row] for row in profiles[rep].to_numpy()],
+            }
+            for rep in sorted(profiles.keys())
+        },
+    }
+    raw = json.dumps(
+        canonical,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
     tmp_path: Path,
 ):
-    """Seam 1: rejeita contexto v1, presença de test_event_count e adulteração de metadados/artefatos."""
+    """Seam 1: rejeita contexto v1/v2, test_event_count e adulteração com ou sem recálculo de hash."""
+    import copy
+    from dataclasses import replace
     import json
 
     prepared, _, _ = _make_controlled_experiment(tmp_path)
     context_dir = tmp_path / "saved_context"
-    save_experiment_context(prepared, context_dir)
+    saved = save_experiment_context(prepared, context_dir)
     manifest_path = context_dir / "experiment_context.json"
     original_raw = manifest_path.read_text(encoding="utf-8")
     original_payload = json.loads(original_raw)
 
-    # 1) Contexto anterior (v1) é rejeitado sem migração silenciosa
-    v1_dir = tmp_path / "legacy_v1_context"
-    v1_dir.mkdir(parents=True)
+    # 1) Contextos anteriores (v1 e v2) são rejeitados sem migração silenciosa
+    for legacy_idx, legacy_schema in enumerate(
+        ("psa_v2_experiment_context_v1", "psa_v2_experiment_context_v2")
+    ):
+        legacy_dir = tmp_path / f"legacy_context_{legacy_idx}"
+        legacy_dir.mkdir(parents=True)
+        for item in context_dir.iterdir():
+            if item.name != "experiment_context.json":
+                (legacy_dir / item.name).write_bytes(item.read_bytes())
+        legacy_payload = json.loads(original_raw)
+        legacy_payload["schema_version"] = legacy_schema
+        (legacy_dir / "experiment_context.json").write_text(
+            json.dumps(legacy_payload, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="prepare_data\\(use_v2=True\\).*re-treine"):
+            load_experiment_context(legacy_dir)
+
+    # 2) Presença de test_event_count tem precedência inclusive sobre versão legada
+    v2_with_count_dir = tmp_path / "legacy_v2_with_count"
+    v2_with_count_dir.mkdir(parents=True)
     for item in context_dir.iterdir():
         if item.name != "experiment_context.json":
-            (v1_dir / item.name).write_bytes(item.read_bytes())
-    v1_payload = json.loads(original_raw)
-    v1_payload["schema_version"] = "psa_v2_experiment_context_v1"
-    (v1_dir / "experiment_context.json").write_text(
-        json.dumps(v1_payload, indent=2, ensure_ascii=False),
+            (v2_with_count_dir / item.name).write_bytes(item.read_bytes())
+    v2_with_count = json.loads(original_raw)
+    v2_with_count["schema_version"] = "psa_v2_experiment_context_v2"
+    v2_with_count["config"]["test_event_count"] = None
+    (v2_with_count_dir / "experiment_context.json").write_text(
+        json.dumps(v2_with_count, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="esquema|protocolo|v1"):
-        load_experiment_context(v1_dir)
-    assert "known_stations_mw_stratified_v2" not in (
-        json.loads((v1_dir / "experiment_context.json").read_text(encoding="utf-8"))
-        .get("schema_version", "")
-    )
+    with pytest.raises(ValueError, match="test_event_count"):
+        load_experiment_context(v2_with_count_dir)
 
-    # 2) Presença de test_event_count na configuração do contexto gera erro de contrato
     with_test_event_count = json.loads(original_raw)
     with_test_event_count["config"]["test_event_count"] = None
     manifest_path.write_text(
@@ -239,7 +322,7 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
     with pytest.raises(ValueError, match="test_event_count"):
         load_experiment_context(context_dir)
 
-    # 3) Adulteração no alvo racional, objetivos ou protocolo é detectada por context_hash
+    # 3) Adulteração sem recálculo de hash é detectada por context_hash antes das regras internas
     for field_path in ("target_test_ratio_rational", "objective_vector", "protocol_id"):
         tampered = json.loads(original_raw)
         if field_path == "target_test_ratio_rational":
@@ -255,7 +338,93 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
         with pytest.raises(ValueError, match="context_hash"):
             load_experiment_context(context_dir)
 
-    # 4) Adulteração em artefato associado (support_counts.csv) também é detectada
+    # 4) Adulteração COM recálculo de context_hash viola regras de protocolo, envelope e invariantes
+    def _write_tampered_rehashed(mutator: Any) -> None:
+        tampered = copy.deepcopy(original_payload)
+        mutator(tampered)
+        tampered["context_hash"] = _recompute_manifest_hash(context_dir, tampered)
+        manifest_path.write_text(
+            json.dumps(tampered, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    tamper_rehash_cases = [
+        (
+            lambda p: p["split"]["split_info"].__setitem__(
+                "protocol_id", "known_stations_mw_stratified_v2"
+            ),
+            r"Protocolo de split incompatível",
+        ),
+        (
+            lambda p: p["split"]["split_info"]["magnitude_envelope"].__setitem__(
+                "train_pre_lof_min_mw",
+                p["split"]["split_info"]["magnitude_envelope"]["eligible_min_mw"] + 0.1,
+            ),
+            r"Faixas inválidas",
+        ),
+        (
+            lambda p: p["split"]["split_info"]["magnitude_envelope"].__setitem__(
+                "magnitude_column", "magnitude"
+            ),
+            r"Coluna de magnitude",
+        ),
+        (
+            lambda p: p["split"]["split_info"]["magnitude_envelope"].__setitem__(
+                "min_event_ids", [p["split"]["test_event_ids"][0]]
+            ),
+            r"devem intersectar 'train_event_ids'",
+        ),
+        (
+            lambda p: p["split"]["split_info"]["magnitude_envelope"].__setitem__(
+                "test_min_mw",
+                p["split"]["split_info"]["magnitude_envelope"]["eligible_min_mw"],
+            ),
+            r"se e somente se 'min_event_ids' intersectar 'test_event_ids'",
+        ),
+        (
+            lambda p: p["split"]["split_info"]["magnitude_envelope"].__setitem__(
+                "test_min_mw", True
+            ),
+            r"número finito não-booleano",
+        ),
+        (
+            lambda p: p["split"]["split_info"]["magnitude_envelope"].__setitem__(
+                "test_max_mw", float("inf")
+            ),
+            r"número finito não-booleano",
+        ),
+        (
+            lambda p: p["split"]["split_info"]["invariants"].__setitem__(
+                "test_mw_within_train_envelope", False
+            ),
+            r"test_mw_within_train_envelope",
+        ),
+        (
+            lambda p: p["split"]["split_info"]["invariants"].__setitem__(
+                "test_mw_within_train_envelope", 1
+            ),
+            r"test_mw_within_train_envelope",
+        ),
+        (
+            lambda p: p["split"]["split_info"].__setitem__(
+                "train_event_ids", p["split"]["train_event_ids"][:-1]
+            ),
+            r"Divergência",
+        ),
+    ]
+    for mutator, pattern in tamper_rehash_cases:
+        _write_tampered_rehashed(mutator)
+        with pytest.raises(ValueError, match=pattern):
+            load_experiment_context(context_dir)
+
+    # 5) Chamada direta a save_experiment_context com instância adulterada também falha
+    tampered_split = copy.deepcopy(saved.split)
+    tampered_split["split_info"]["invariants"]["test_mw_within_train_envelope"] = False
+    tampered_ctx = replace(saved, split=tampered_split)
+    with pytest.raises(ValueError, match="test_mw_within_train_envelope"):
+        save_experiment_context(tampered_ctx, tmp_path / "tampered_direct_save")
+
+    # 6) Adulteração em artefato associado (support_counts.csv) também é detectada
     manifest_path.write_text(original_raw, encoding="utf-8")
     support_path = context_dir / "support_counts.csv"
     support_df = pd.read_csv(support_path, index_col="period_s")
@@ -263,7 +432,7 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
     support_df.to_csv(support_path, index_label="period_s")
     with pytest.raises(ValueError, match="context_hash"):
         load_experiment_context(context_dir)
-    assert original_payload["schema_version"] == "psa_v2_experiment_context_v2"
+    assert original_payload["schema_version"] == "psa_v2_experiment_context_v3"
 
 
 def test_persistence_seam2_trace_contributing_records_from_hashes_and_mask(
@@ -388,12 +557,21 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
     )
     assert "Dummy with PSA clusters_spectral_means" in loaded
 
-    # Diagnóstico de incompatibilidade por protocolo, alvo racional, semente, magnitude ou context_hash
+    # Diagnóstico de incompatibilidade por protocolo, alvo racional, semente, magnitude, envelope ou context_hash
     binding = build_model_binding(reloaded, cluster_col="clusters_spectral_means")
-    assert binding["binding_schema_version"] == "psa_v2_model_binding_v2"
-    assert binding["context_schema_version"] == "psa_v2_experiment_context_v2"
-    assert binding["split_protocol"]["protocol_id"] == "known_stations_mw_stratified_v2"
-    assert binding["split_protocol"]["protocol_version"] == "2.0"
+    env = reloaded.split["split_info"]["magnitude_envelope"]
+    assert binding["binding_schema_version"] == "psa_v2_model_binding_v3"
+    assert binding["context_schema_version"] == "psa_v2_experiment_context_v3"
+    assert binding["split_protocol"]["protocol_id"] == "known_stations_mw_stratified_v3"
+    assert binding["split_protocol"]["protocol_version"] == "3.0"
+    assert (
+        binding["split_protocol"]["magnitude_envelope_policy"]
+        == "at_least_one_min_and_max_in_train"
+    )
+    assert binding["split_protocol"]["train_pre_lof_mw_range"] == [
+        env["train_pre_lof_min_mw"],
+        env["train_pre_lof_max_mw"],
+    ]
     assert binding["split_protocol"]["target_test_ratio_rational"] == {
         "numerator": 1,
         "denominator": 5,
@@ -403,6 +581,10 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
     assert "test_event_count" not in binding
     assert "test_event_count" not in binding["split_protocol"]
     validate_model_binding(binding, reloaded)
+
+    # load_pipelines com require_binding=True sem experiment_context valida estrutura v3
+    loaded_without_ctx = load_pipelines(str(bound_dir), require_binding=True)
+    assert "Dummy with PSA clusters_spectral_means" in loaded_without_ctx
 
     wrong_mag = replace(reloaded, analysis_magnitude_column="magnitude")
     with pytest.raises(ValueError, match="magnitude"):
@@ -428,18 +610,73 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
         with pytest.raises(ValueError, match=pattern):
             load_pipelines(str(bound_dir), experiment_context=reloaded, require_binding=True)
 
+    # Adulteração estrutural de magnitude_envelope_policy e train_pre_lof_mw_range é detectada mesmo sem experiment_context
+    structural_cases = [
+        (
+            lambda m: m["split_protocol"].__setitem__("magnitude_envelope_policy", "none"),
+            r"magnitude_envelope_policy",
+        ),
+        (
+            lambda m: m["split_protocol"].pop("magnitude_envelope_policy", None),
+            r"ausentes ou inválidos",
+        ),
+        (
+            lambda m: m["split_protocol"].__setitem__("train_pre_lof_mw_range", [7.8, 5.8]),
+            r"train_pre_lof_mw_range",
+        ),
+        (
+            lambda m: m["split_protocol"].__setitem__("train_pre_lof_mw_range", [True, 7.8]),
+            r"train_pre_lof_mw_range",
+        ),
+        (
+            lambda m: m["split_protocol"].__setitem__("train_pre_lof_mw_range", [5.8, float("inf")]),
+            r"train_pre_lof_mw_range",
+        ),
+        (
+            lambda m: m["split_protocol"].__setitem__("train_pre_lof_mw_range", [5.8]),
+            r"train_pre_lof_mw_range",
+        ),
+    ]
+    for mutator, pattern in structural_cases:
+        tampered = json.loads(original_meta_raw)
+        mutator(tampered)
+        meta_path.write_text(json.dumps(tampered, indent=2), encoding="utf-8")
+        with pytest.raises(ValueError, match=pattern):
+            load_pipelines(str(bound_dir), require_binding=True)
+
+    # Divergência de train_pre_lof_mw_range contra o contexto é diagnosticada ANTES de context_hash
+    divergent_range = json.loads(original_meta_raw)
+    divergent_range["split_protocol"]["train_pre_lof_mw_range"] = [
+        env["train_pre_lof_min_mw"],
+        env["train_pre_lof_max_mw"] + 0.2,
+    ]
+    divergent_range["context_hash"] = "0" * 64
+    meta_path.write_text(json.dumps(divergent_range, indent=2), encoding="utf-8")
+    with pytest.raises(ValueError, match="train_pre_lof_mw_range"):
+        load_pipelines(str(bound_dir), experiment_context=reloaded, require_binding=True)
+
     tampered_ratio = json.loads(original_meta_raw)
     tampered_ratio["split_protocol"]["target_test_ratio_rational"]["numerator"] = 3
     meta_path.write_text(json.dumps(tampered_ratio, indent=2), encoding="utf-8")
     with pytest.raises(ValueError, match="(?i)target_test_ratio_rational|alvo"):
         load_pipelines(str(bound_dir), experiment_context=reloaded, require_binding=True)
 
-    # Vínculo v1 anterior (sem split_protocol ou binding_schema_version v1) é rejeitado
-    v1_meta = json.loads(original_meta_raw)
-    v1_meta["binding_schema_version"] = "psa_v2_model_binding_v1"
-    v1_meta.pop("split_protocol", None)
-    meta_path.write_text(json.dumps(v1_meta, indent=2), encoding="utf-8")
-    with pytest.raises(ValueError, match="(?i)vínculo|protocolo|v1"):
+    # Vínculos anteriores (v1 e v2) são rejeitados com orientação de regeneração e retreinamento
+    for legacy_version in ("psa_v2_model_binding_v1", "psa_v2_model_binding_v2"):
+        legacy_meta = json.loads(original_meta_raw)
+        legacy_meta["binding_schema_version"] = legacy_version
+        if legacy_version == "psa_v2_model_binding_v1":
+            legacy_meta.pop("split_protocol", None)
+        meta_path.write_text(json.dumps(legacy_meta, indent=2), encoding="utf-8")
+        with pytest.raises(ValueError, match="prepare_data\\(use_v2=True\\).*re-treine"):
+            load_pipelines(str(bound_dir), require_binding=True)
+
+    # Precedência de test_event_count sobre versão legada no vínculo
+    legacy_with_count = json.loads(original_meta_raw)
+    legacy_with_count["binding_schema_version"] = "psa_v2_model_binding_v2"
+    legacy_with_count["split_protocol"]["test_event_count"] = 13
+    meta_path.write_text(json.dumps(legacy_with_count, indent=2), encoding="utf-8")
+    with pytest.raises(ValueError, match="test_event_count"):
         load_pipelines(str(bound_dir), require_binding=True)
 
     # Artefato antigo sem vínculo (.meta.json ausente) é rejeitado com orientação clara

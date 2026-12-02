@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from sklearn.preprocessing import MinMaxScaler
 
 import config
 from known_station_split import (
+    MAGNITUDE_ENVELOPE_POLICY,
     MAGNITUDE_STRATA,
     SPLIT_PROTOCOL_ID,
     SPLIT_PROTOCOL_VERSION,
@@ -42,7 +44,7 @@ SUPPORTED_INVALID_REASON_CODES = frozenset({"temporal_resolution", "tail_sensiti
 V2_PERIOD_RANGE: tuple[float, float] = (0.1, 2.0)
 V2_HV_EPSILON = 1e-9
 V2_KMEANS_N_INIT = 10
-EXPERIMENT_CONTEXT_SCHEMA_VERSION = "psa_v2_experiment_context_v2"
+EXPERIMENT_CONTEXT_SCHEMA_VERSION = "psa_v2_experiment_context_v3"
 EXPERIMENT_CONTEXT_FILENAME = "experiment_context.json"
 
 CLUSTER_COL_TO_REP: dict[str, str] = {
@@ -1403,11 +1405,144 @@ def _reject_removed_test_event_count(
         )
 
 
+def _is_finite_non_bool_number(value: Any) -> bool:
+    """Retorna True apenas para ``int``/``float`` finito e não-booleano."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def _validate_event_id_list(
+    raw_ids: Any,
+    *,
+    field_name: str,
+    allow_empty: bool = False,
+) -> list[str]:
+    """Valida lista de ``seismic_id`` sem vazios nem duplicatas."""
+    if not isinstance(raw_ids, list):
+        raise ValueError(
+            f"Campo '{field_name}' inválido: esperado lista de identificadores sísmicos."
+        )
+    if not allow_empty and not raw_ids:
+        raise ValueError(f"Campo '{field_name}' não pode ser vazio.")
+    seen: set[str] = set()
+    for item in raw_ids:
+        if not isinstance(item, str) or item == "":
+            raise ValueError(
+                f"Campo '{field_name}' contém identificador inválido: {item!r}."
+            )
+        if item in seen:
+            raise ValueError(
+                f"Campo '{field_name}' contém identificador duplicado: {item!r}."
+            )
+        seen.add(item)
+    return list(raw_ids)
+
+
+def _validate_magnitude_envelope(
+    envelope: Any,
+    *,
+    analysis_magnitude_column: str,
+    train_events: set[str],
+    test_events: set[str],
+) -> None:
+    """Valida política, faixas finitas e coerência de extremos em ``magnitude_envelope``."""
+    if not isinstance(envelope, dict):
+        raise ValueError(
+            "Campo 'split.split_info.magnitude_envelope' deve ser um objeto JSON."
+        )
+    if envelope.get("policy") != MAGNITUDE_ENVELOPE_POLICY:
+        raise ValueError(
+            "Política de envelope de magnitude incompatível: "
+            f"{envelope.get('policy')!r} (esperado {MAGNITUDE_ENVELOPE_POLICY!r})."
+        )
+    if envelope.get("magnitude_column") != analysis_magnitude_column:
+        raise ValueError(
+            "Coluna de magnitude em 'magnitude_envelope' divergente do contexto: "
+            f"{envelope.get('magnitude_column')!r} (esperado {analysis_magnitude_column!r})."
+        )
+
+    numeric_keys = (
+        "eligible_min_mw",
+        "train_pre_lof_min_mw",
+        "test_min_mw",
+        "test_max_mw",
+        "train_pre_lof_max_mw",
+        "eligible_max_mw",
+    )
+    values: dict[str, float] = {}
+    for key in numeric_keys:
+        raw_val = envelope.get(key)
+        if not _is_finite_non_bool_number(raw_val):
+            raise ValueError(
+                f"Campo 'magnitude_envelope.{key}' deve ser número finito não-booleano; "
+                f"recebido {raw_val!r}."
+            )
+        values[key] = float(raw_val)
+
+    elig_min = values["eligible_min_mw"]
+    train_min = values["train_pre_lof_min_mw"]
+    test_min = values["test_min_mw"]
+    test_max = values["test_max_mw"]
+    train_max = values["train_pre_lof_max_mw"]
+    elig_max = values["eligible_max_mw"]
+
+    if not (elig_min == train_min <= test_min <= test_max <= train_max == elig_max):
+        raise ValueError(
+            "Faixas inválidas em 'magnitude_envelope': esperado "
+            "eligible_min_mw == train_pre_lof_min_mw <= test_min_mw <= "
+            "test_max_mw <= train_pre_lof_max_mw == eligible_max_mw; "
+            f"recebido ({elig_min}, {train_min}, {test_min}, {test_max}, {train_max}, {elig_max})."
+        )
+
+    min_ids = _validate_event_id_list(
+        envelope.get("min_event_ids"),
+        field_name="magnitude_envelope.min_event_ids",
+        allow_empty=False,
+    )
+    max_ids = _validate_event_id_list(
+        envelope.get("max_event_ids"),
+        field_name="magnitude_envelope.max_event_ids",
+        allow_empty=False,
+    )
+
+    all_events = train_events | test_events
+    min_set = set(min_ids)
+    max_set = set(max_ids)
+    if not min_set.issubset(all_events) or not max_set.issubset(all_events):
+        raise ValueError(
+            "Identificadores em 'magnitude_envelope' devem pertencer aos Eventos "
+            "de treino ou teste."
+        )
+    if not (min_set & train_events) or not (max_set & train_events):
+        raise ValueError(
+            "Cobertura de extremos violada: 'min_event_ids' e 'max_event_ids' "
+            "devem intersectar 'train_event_ids'."
+        )
+
+    min_in_test = bool(min_set & test_events)
+    if (test_min == elig_min) != min_in_test:
+        raise ValueError(
+            "Inconsistência em 'magnitude_envelope': 'test_min_mw == eligible_min_mw' "
+            "deve ocorrer se e somente se 'min_event_ids' intersectar 'test_event_ids'."
+        )
+    max_in_test = bool(max_set & test_events)
+    if (test_max == elig_max) != max_in_test:
+        raise ValueError(
+            "Inconsistência em 'magnitude_envelope': 'test_max_mw == eligible_max_mw' "
+            "deve ocorrer se e somente se 'max_event_ids' intersectar 'test_event_ids'."
+        )
+
+
 def _validate_split_protocol_payload(
     split_payload: dict[str, Any],
     config_payload: dict[str, Any],
+    *,
+    analysis_magnitude_column: str,
 ) -> None:
-    """Valida que configuração e metadados do split pertencem ao protocolo estratificado v2."""
+    """Valida que configuração e metadados do split pertencem ao protocolo estratificado v3."""
     _reject_removed_test_event_count(config_payload, split_payload)
     if not isinstance(split_payload, dict):
         raise ValueError("Campo 'split' do contexto de experimento deve ser um objeto.")
@@ -1459,6 +1594,8 @@ def _validate_split_protocol_payload(
     required_info_keys = {
         "protocol_id",
         "protocol_version",
+        "train_event_ids",
+        "test_event_ids",
         "strata_definitions",
         "criteria_hierarchy",
         "tie_breaker_policy",
@@ -1470,6 +1607,7 @@ def _validate_split_protocol_payload(
         "objective_vector_rational",
         "optimization_evidence",
         "strata",
+        "magnitude_envelope",
         "invariants",
     }
     missing_info = sorted(required_info_keys - set(split_info.keys()))
@@ -1479,15 +1617,79 @@ def _validate_split_protocol_payload(
             f"campos ausentes em 'split.split_info': {missing_info}."
         )
 
+    top_train_events = set(
+        _validate_event_id_list(
+            split_payload.get("train_event_ids"),
+            field_name="split.train_event_ids",
+            allow_empty=False,
+        )
+    )
+    top_test_events = set(
+        _validate_event_id_list(
+            split_payload.get("test_event_ids"),
+            field_name="split.test_event_ids",
+            allow_empty=False,
+        )
+    )
+    if not top_train_events.isdisjoint(top_test_events):
+        raise ValueError(
+            "Conjuntos 'split.train_event_ids' e 'split.test_event_ids' devem ser disjuntos."
+        )
+
+    info_train_events = set(
+        _validate_event_id_list(
+            split_info.get("train_event_ids"),
+            field_name="split.split_info.train_event_ids",
+            allow_empty=False,
+        )
+    )
+    info_test_events = set(
+        _validate_event_id_list(
+            split_info.get("test_event_ids"),
+            field_name="split.split_info.test_event_ids",
+            allow_empty=False,
+        )
+    )
+    if info_train_events != top_train_events or info_test_events != top_test_events:
+        raise ValueError(
+            "Divergência entre 'split.split_info.(train|test)_event_ids' e os "
+            "conjuntos de topo em 'split'."
+        )
+
+    _validate_magnitude_envelope(
+        split_info.get("magnitude_envelope"),
+        analysis_magnitude_column=analysis_magnitude_column,
+        train_events=top_train_events,
+        test_events=top_test_events,
+    )
+
+    invariants = split_info.get("invariants")
+    if not isinstance(invariants, dict):
+        raise ValueError("Campo 'split.split_info.invariants' deve ser um objeto JSON.")
+    if invariants.get("test_mw_within_train_envelope") is not True:
+        raise ValueError(
+            "Invariante 'test_mw_within_train_envelope' deve ser estritamente True "
+            f"(recebido {invariants.get('test_mw_within_train_envelope')!r})."
+        )
+    if invariants.get("all_passed") is not True:
+        raise ValueError(
+            "Invariante 'all_passed' deve ser estritamente True "
+            f"(recebido {invariants.get('all_passed')!r})."
+        )
+
 
 def _validate_context_compatibility(context: ExperimentContext) -> None:
-    """Garante que um ``ExperimentContext`` em memória pertence ao protocolo v2 vigente."""
+    """Garante que um ``ExperimentContext`` em memória pertence ao protocolo v3 vigente."""
     if context.schema_version != EXPERIMENT_CONTEXT_SCHEMA_VERSION:
         raise ValueError(
             f"Versão de esquema incompatível no contexto: {context.schema_version!r} "
             f"(esperado {EXPERIMENT_CONTEXT_SCHEMA_VERSION!r})."
         )
-    _validate_split_protocol_payload(context.split, context.config)
+    _validate_split_protocol_payload(
+        context.split,
+        context.config,
+        analysis_magnitude_column=context.analysis_magnitude_column,
+    )
 
 
 def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
@@ -1555,12 +1757,16 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         }
 
     config_payload = dict(prepared.diagnostics.get("config", {}))
-    _validate_split_protocol_payload(split_payload, config_payload)
+    analysis_mag = str(prepared.diagnostics["analysis_magnitude_column"])
+    _validate_split_protocol_payload(
+        split_payload,
+        config_payload,
+        analysis_magnitude_column=analysis_mag,
+    )
     input_hashes = {
         str(k): str(v) for k, v in prepared.diagnostics["input_hashes"].items()
     }
     publication_version = str(prepared.diagnostics["publication_version"])
-    analysis_mag = str(prepared.diagnostics["analysis_magnitude_column"])
     profiles_copy = {rep: df.copy() for rep, df in prepared.profiles.items()}
     support_copy = prepared.support_counts.copy()
     cluster_maps_copy = {
@@ -1609,11 +1815,28 @@ def save_experiment_context(
     ``profile_<representacao>.csv`` por representação, retornando o
     ``ExperimentContext`` persistido.
     """
-    ctx = (
-        source
-        if isinstance(source, ExperimentContext)
-        else build_experiment_context(source)
-    )
+    if isinstance(source, ExperimentContext):
+        ctx = source
+        _validate_context_compatibility(ctx)
+        expected_hash = _compute_context_hash(
+            schema_version=ctx.schema_version,
+            publication_version=ctx.publication_version,
+            analysis_magnitude_column=ctx.analysis_magnitude_column,
+            input_hashes=ctx.input_hashes,
+            config_payload=ctx.config,
+            period_grid=ctx.period_grid,
+            history_policy=ctx.history_policy,
+            split_payload=ctx.split,
+            representations_payload=ctx.representations,
+            support_counts=ctx.support_counts,
+            profiles=ctx.profiles,
+        )
+        if expected_hash != ctx.context_hash:
+            raise ValueError(
+                "Integridade do contexto de experimento violada: context_hash divergente."
+            )
+    else:
+        ctx = build_experiment_context(source)
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1674,12 +1897,17 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         )
 
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("Manifesto de contexto inválido: esperado objeto JSON.")
+    # Precedência: rejeita primeiro test_event_count e versões incompatíveis (v1/v2) antes do hash.
+    _reject_removed_test_event_count(payload.get("config"), payload.get("split"))
     if payload.get("schema_version") != EXPERIMENT_CONTEXT_SCHEMA_VERSION:
         raise ValueError(
             f"Versão de esquema incompatível no contexto: {payload.get('schema_version')!r} "
             f"(esperado {EXPERIMENT_CONTEXT_SCHEMA_VERSION!r} para o protocolo "
             f"'{SPLIT_PROTOCOL_ID}'). Contextos anteriores não são migrados "
-            "silenciosamente; gere um novo contexto com prepare_data(use_v2=True)."
+            "silenciosamente; gere um novo contexto com prepare_data(use_v2=True) "
+            "e re-treine os modelos vinculados."
         )
 
     required_keys = {
@@ -1702,8 +1930,6 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
 
     config_payload = dict(payload["config"])
     split_payload = dict(payload["split"])
-    # Falha antes da checagem de context_hash para diagnosticar chave legada explicitamente.
-    _reject_removed_test_event_count(config_payload, split_payload)
 
     support_counts = _read_period_matrix_csv(
         base_dir / "support_counts.csv", is_int=True
@@ -1746,7 +1972,11 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
             "Integridade do contexto de experimento violada: context_hash divergente."
         )
 
-    _validate_split_protocol_payload(split_payload, config_payload)
+    _validate_split_protocol_payload(
+        split_payload,
+        config_payload,
+        analysis_magnitude_column=str(payload["analysis_magnitude_column"]),
+    )
 
     return ExperimentContext(
         schema_version=str(payload["schema_version"]),
@@ -1880,11 +2110,12 @@ def assign_clusters_from_context(
     return out
 
 
-MODEL_BINDING_SCHEMA_VERSION = "psa_v2_model_binding_v2"
+MODEL_BINDING_SCHEMA_VERSION = "psa_v2_model_binding_v3"
 
 
 def _build_split_protocol_binding(context: ExperimentContext) -> dict[str, Any]:
     split_info = context.split["split_info"]
+    envelope = split_info["magnitude_envelope"]
     return {
         "protocol_id": str(split_info["protocol_id"]),
         "protocol_version": str(split_info["protocol_version"]),
@@ -1892,6 +2123,11 @@ def _build_split_protocol_binding(context: ExperimentContext) -> dict[str, Any]:
         "random_state": int(split_info["random_state"]),
         "strata_ids": [str(s["stratum_id"]) for s in split_info["strata_definitions"]],
         "criteria_hierarchy": list(split_info["criteria_hierarchy"]),
+        "magnitude_envelope_policy": str(envelope["policy"]),
+        "train_pre_lof_mw_range": [
+            float(envelope["train_pre_lof_min_mw"]),
+            float(envelope["train_pre_lof_max_mw"]),
+        ],
     }
 
 
@@ -1913,8 +2149,10 @@ def validate_binding_structure(
     --------
     ValueError
         Levantada quando o vínculo não é um objeto JSON, usa versão de contrato
-        incompatível (ex.: ``psa_v2_model_binding_v1``), contém a chave removida
-        ``test_event_count`` ou omite campos obrigatórios do protocolo de split.
+        incompatível (ex.: ``psa_v2_model_binding_v1`` ou ``v2``), contém a chave
+        removida ``test_event_count`` ou omite/corrompe campos obrigatórios do
+        protocolo de split (incluindo ``magnitude_envelope_policy`` e
+        ``train_pre_lof_mw_range``).
     """
     if not isinstance(binding, dict):
         raise ValueError(f"Vínculo inválido em '{source_name}': esperado objeto JSON.")
@@ -1931,7 +2169,8 @@ def validate_binding_structure(
             f"Versão de vínculo incompatível em '{source_name}': "
             f"{binding.get('binding_schema_version')!r} (esperado "
             f"{MODEL_BINDING_SCHEMA_VERSION!r} para o protocolo '{SPLIT_PROTOCOL_ID}'). "
-            "Modelos de protocolos anteriores não são compatíveis; re-treine com prepare_data(use_v2=True)."
+            "Modelos de protocolos anteriores não são compatíveis; regenere o "
+            "contexto com prepare_data(use_v2=True) e re-treine os modelos vinculados."
         )
 
     required_fields = {
@@ -1947,7 +2186,8 @@ def validate_binding_structure(
     if missing:
         raise ValueError(
             f"Vínculo de modelo inválido ou legado em '{source_name}' "
-            f"(campos ausentes: {missing}). Re-treine com prepare_data(use_v2=True)."
+            f"(campos ausentes: {missing}). Regenere o contexto com "
+            "prepare_data(use_v2=True) e re-treine os modelos vinculados."
         )
 
     proto = binding.get("split_protocol")
@@ -1958,10 +2198,29 @@ def validate_binding_structure(
         "random_state",
         "strata_ids",
         "criteria_hierarchy",
+        "magnitude_envelope_policy",
+        "train_pre_lof_mw_range",
     }
     if not isinstance(proto, dict) or not required_proto.issubset(proto.keys()):
         raise ValueError(
             f"Metadados do protocolo de split ausentes ou inválidos em '{source_name}'."
+        )
+    if proto.get("magnitude_envelope_policy") != MAGNITUDE_ENVELOPE_POLICY:
+        raise ValueError(
+            f"Política de envelope inválida em '{source_name}' "
+            f"(magnitude_envelope_policy={proto.get('magnitude_envelope_policy')!r}, "
+            f"esperado {MAGNITUDE_ENVELOPE_POLICY!r})."
+        )
+    mw_range = proto.get("train_pre_lof_mw_range")
+    if (
+        not isinstance(mw_range, list)
+        or len(mw_range) != 2
+        or not all(_is_finite_non_bool_number(v) for v in mw_range)
+        or float(mw_range[0]) > float(mw_range[1])
+    ):
+        raise ValueError(
+            f"Faixa 'train_pre_lof_mw_range' inválida em '{source_name}': "
+            f"{mw_range!r} (esperado [min_mw, max_mw] finito não-booleano com min <= max)."
         )
 
 
@@ -2063,6 +2322,18 @@ def validate_model_binding(
         raise ValueError(
             "Definição de estratos ou hierarquia de critérios incompatível entre "
             "modelo e contexto atual."
+        )
+    if actual_proto.get("magnitude_envelope_policy") != expected_proto["magnitude_envelope_policy"]:
+        raise ValueError(
+            "Política de envelope (magnitude_envelope_policy) incompatível entre modelo "
+            f"({actual_proto.get('magnitude_envelope_policy')!r}) e contexto "
+            f"({expected_proto['magnitude_envelope_policy']!r})."
+        )
+    actual_mw_range = [float(v) for v in actual_proto["train_pre_lof_mw_range"]]
+    if actual_mw_range != expected_proto["train_pre_lof_mw_range"]:
+        raise ValueError(
+            "Faixa de magnitude do treino (train_pre_lof_mw_range) incompatível entre modelo "
+            f"({actual_mw_range!r}) e contexto ({expected_proto['train_pre_lof_mw_range']!r})."
         )
 
     if binding.get("publication_version") != context.publication_version:
