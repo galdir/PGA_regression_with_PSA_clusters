@@ -45,8 +45,22 @@ V2_KMEANS_N_INIT = 50
 V2_PROFILE_METHOD = "log_hv_and_gmpe_ols_s2s_v1"
 V2_PERIOD_WEIGHTING = "sqrt_delta_log_period"
 V2_SCALING_POLICY = "none"
-EXPERIMENT_CONTEXT_SCHEMA_VERSION = "psa_v2_experiment_context_v4"
+EXPERIMENT_CONTEXT_SCHEMA_VERSION = "psa_v2_experiment_context_v5"
 EXPERIMENT_CONTEXT_FILENAME = "experiment_context.json"
+
+REP_PROFILE_METHODS: dict[str, str] = {
+    "spectral_coefs": "log_hv_geometric_mean",
+    "spectral_means": "gmpe_ols_s2s_residual",
+    "spectral_horiz_means": "gmpe_ols_s2s_residual",
+    "spectral_vert_means": "gmpe_ols_s2s_residual",
+}
+S2S_REPRESENTATIONS: frozenset[str] = frozenset(
+    {
+        "spectral_means",
+        "spectral_horiz_means",
+        "spectral_vert_means",
+    }
+)
 
 CLUSTER_COL_TO_REP: dict[str, str] = {
     "clusters_spectral_coefs": "spectral_coefs",
@@ -1501,6 +1515,7 @@ class ExperimentContext:
     analysis_magnitude_column: str
     model_num_features: list[str]
     outlier_features: list[str]
+    clustering_policy: dict[str, Any]
     input_hashes: dict[str, str]
     config: dict[str, Any]
     period_grid: list[float]
@@ -1556,6 +1571,7 @@ def _compute_context_hash(
     analysis_magnitude_column: str,
     model_num_features: list[str],
     outlier_features: list[str],
+    clustering_policy: dict[str, Any],
     input_hashes: dict[str, str],
     config_payload: dict[str, Any],
     period_grid: list[float],
@@ -1571,6 +1587,7 @@ def _compute_context_hash(
         "analysis_magnitude_column": analysis_magnitude_column,
         "model_num_features": list(model_num_features),
         "outlier_features": list(outlier_features),
+        "clustering_policy": clustering_policy,
         "input_hashes": dict(sorted(input_hashes.items())),
         "config": config_payload,
         "period_grid": [float(p) for p in period_grid],
@@ -1905,22 +1922,191 @@ def _validate_split_protocol_payload(
         )
 
 
-def _validate_context_compatibility(context: ExperimentContext) -> None:
-    """Garante que um ``ExperimentContext`` em memória pertence ao protocolo v4 vigente."""
+def _reject_removed_hv_epsilon(
+    config_payload: Any,
+    history_policy: Any,
+    clustering_policy: Any = None,
+) -> None:
+    """Rejeita a chave removida ``hv_epsilon`` em config, history_policy ou clustering_policy."""
+    for section_name, payload in (
+        ("config", config_payload),
+        ("history_policy", history_policy),
+        ("clustering_policy", clustering_policy),
+    ):
+        if isinstance(payload, dict) and "hv_epsilon" in payload:
+            raise ValueError(
+                f"Seção '{section_name}' incompatível: 'hv_epsilon' foi removido "
+                "da preparação espectral v5 e não é permitido no contexto."
+            )
+
+
+def _validate_shared_clustering_fields(
+    mapping: dict[str, Any],
+    *,
+    field_prefix: str,
+    source_name: str,
+) -> tuple[str, str, int]:
+    """Valida ``period_weighting``, ``scaling_policy`` e ``n_init`` comuns às políticas."""
+    if mapping.get("period_weighting") != V2_PERIOD_WEIGHTING:
+        raise ValueError(
+            f"Campo '{field_prefix}.period_weighting' incompatível em '{source_name}': "
+            f"{mapping.get('period_weighting')!r} (esperado {V2_PERIOD_WEIGHTING!r})."
+        )
+    if mapping.get("scaling_policy") != V2_SCALING_POLICY:
+        raise ValueError(
+            f"Campo '{field_prefix}.scaling_policy' incompatível em '{source_name}': "
+            f"{mapping.get('scaling_policy')!r} (esperado {V2_SCALING_POLICY!r})."
+        )
+    raw_n_init = mapping.get("n_init")
+    if (
+        isinstance(raw_n_init, bool)
+        or not isinstance(raw_n_init, int)
+        or raw_n_init != V2_KMEANS_N_INIT
+    ):
+        raise ValueError(
+            f"Campo '{field_prefix}.n_init' incompatível em '{source_name}': "
+            f"{raw_n_init!r} (esperado {V2_KMEANS_N_INIT!r})."
+        )
+    return str(mapping["period_weighting"]), str(mapping["scaling_policy"]), int(raw_n_init)
+
+
+def _validate_clustering_policy(
+    policy: Any,
+    *,
+    source_name: str = "contexto de experimento",
+) -> dict[str, Any]:
+    """Valida a política canônica ``clustering_policy`` de perfis e clusterização."""
+    if not isinstance(policy, dict):
+        raise ValueError(
+            f"Campo 'clustering_policy' inválido em '{source_name}': esperado objeto JSON."
+        )
+    _reject_removed_hv_epsilon(None, None, policy)
+
+    expected = build_clustering_policy()
+    missing_keys = sorted(set(expected.keys()) - set(policy.keys()))
+    if missing_keys:
+        raise ValueError(
+            f"Campo 'clustering_policy' incompleto em '{source_name}'; "
+            f"campos ausentes: {missing_keys}."
+        )
+    extra_keys = sorted(set(policy.keys()) - set(expected.keys()))
+    if extra_keys:
+        raise ValueError(
+            f"Campo 'clustering_policy' contém chaves inesperadas em '{source_name}': "
+            f"{extra_keys}."
+        )
+
+    if policy.get("profile_method") != expected["profile_method"]:
+        raise ValueError(
+            f"Política 'clustering_policy.profile_method' incompatível em '{source_name}': "
+            f"{policy.get('profile_method')!r} (esperado {expected['profile_method']!r})."
+        )
+    period_weighting, scaling_policy, n_init = _validate_shared_clustering_fields(
+        policy,
+        field_prefix="clustering_policy",
+        source_name=source_name,
+    )
+    s2s_covariates = _validate_feature_list(
+        policy.get("s2s_covariates"),
+        field_name="clustering_policy.s2s_covariates",
+        expected=config.V2_MODEL_NUM_FEATURES,
+        source_name=source_name,
+    )
+    return {
+        "profile_method": str(policy["profile_method"]),
+        "period_weighting": period_weighting,
+        "scaling_policy": scaling_policy,
+        "n_init": n_init,
+        "s2s_covariates": s2s_covariates,
+    }
+
+
+def _validate_representations_metadata(
+    representations: Any,
+    *,
+    source_name: str = "contexto de experimento",
+) -> None:
+    """Valida metadados de política por representação no ``ExperimentContext``."""
+    if not isinstance(representations, dict) or not representations:
+        raise ValueError(
+            f"Campo 'representations' inválido em '{source_name}': esperado mapeamento não vazio."
+        )
+    for rep, meta in representations.items():
+        if rep not in REP_PROFILE_METHODS:
+            raise ValueError(
+                f"Representação desconhecida em '{source_name}': {rep!r}."
+            )
+        if not isinstance(meta, dict):
+            raise ValueError(
+                f"Metadados inválidos para representação '{rep}' em '{source_name}'."
+            )
+        expected_method = REP_PROFILE_METHODS[rep]
+        if meta.get("profile_method") != expected_method:
+            raise ValueError(
+                f"Campo 'representations.{rep}.profile_method' incompatível em '{source_name}': "
+                f"{meta.get('profile_method')!r} (esperado {expected_method!r})."
+            )
+        _validate_shared_clustering_fields(
+            meta,
+            field_prefix=f"representations.{rep}",
+            source_name=source_name,
+        )
+        if rep in S2S_REPRESENTATIONS:
+            _validate_feature_list(
+                meta.get("s2s_covariates"),
+                field_name=f"representations.{rep}.s2s_covariates",
+                expected=config.V2_MODEL_NUM_FEATURES,
+                source_name=source_name,
+            )
+        elif "s2s_covariates" in meta:
+            raise ValueError(
+                f"Representação '{rep}' não deve registrar 's2s_covariates' em '{source_name}'."
+            )
+
+
+def _validate_context_compatibility(
+    context: ExperimentContext,
+    *,
+    source_name: str = "contexto de experimento",
+) -> None:
+    """Garante que um ``ExperimentContext`` em memória pertence ao protocolo v5 vigente."""
     if context.schema_version != EXPERIMENT_CONTEXT_SCHEMA_VERSION:
         raise ValueError(
             f"Versão de esquema incompatível no contexto: {context.schema_version!r} "
             f"(esperado {EXPERIMENT_CONTEXT_SCHEMA_VERSION!r})."
         )
+    _reject_removed_hv_epsilon(
+        context.config,
+        context.history_policy,
+        context.clustering_policy,
+    )
     _validate_feature_list(
         context.model_num_features,
         field_name="model_num_features",
         expected=config.V2_MODEL_NUM_FEATURES,
+        source_name=source_name,
     )
     _validate_feature_list(
         context.outlier_features,
         field_name="outlier_features",
         expected=config.V2_OUTLIER_FEATURES,
+        source_name=source_name,
+    )
+    validated_policy = _validate_clustering_policy(
+        context.clustering_policy,
+        source_name=source_name,
+    )
+    if (
+        isinstance(context.config, dict)
+        and "clustering_policy" in context.config
+        and context.config["clustering_policy"] != validated_policy
+    ):
+        raise ValueError(
+            f"Divergência entre 'config.clustering_policy' e 'clustering_policy' em '{source_name}'."
+        )
+    _validate_representations_metadata(
+        context.representations,
+        source_name=source_name,
     )
     _validate_split_protocol_payload(
         context.split,
@@ -1977,21 +2163,6 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         "support_rule": "simultaneous_valid_V_H1_H2_trio_equal_weight",
     }
 
-    representations_payload: dict[str, dict[str, Any]] = {}
-    for rep in clustering_diag["representations"]:
-        representations_payload[rep] = {
-            "cluster_column": REP_TO_CLUSTER_COL[rep],
-            "k": int(clustering_diag["k_values"][rep]),
-            "random_state": int(clustering_diag["random_state"]),
-            "n_init": int(clustering_diag["n_init"]),
-            "train_pre_lof_record_ids": pre_ids,
-            "train_post_lof_record_ids": post_ids,
-            "cluster_map": {
-                str(station): int(label)
-                for station, label in sorted(prepared.cluster_maps[rep].items())
-            },
-        }
-
     config_payload = dict(prepared.diagnostics.get("config", {}))
     analysis_mag = str(prepared.diagnostics["analysis_magnitude_column"])
     model_num_features = _validate_feature_list(
@@ -2004,6 +2175,33 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         field_name="outlier_features",
         expected=config.V2_OUTLIER_FEATURES,
     )
+    clustering_policy = _validate_clustering_policy(
+        clustering_diag.get("clustering_policy") or build_clustering_policy()
+    )
+
+    representations_payload: dict[str, dict[str, Any]] = {}
+    for rep in clustering_diag["representations"]:
+        rep_meta: dict[str, Any] = {
+            "cluster_column": REP_TO_CLUSTER_COL[rep],
+            "profile_method": REP_PROFILE_METHODS[rep],
+            "period_weighting": clustering_policy["period_weighting"],
+            "scaling_policy": clustering_policy["scaling_policy"],
+            "k": int(clustering_diag["k_values"][rep]),
+            "random_state": int(clustering_diag["random_state"]),
+            "n_init": int(clustering_diag["n_init"]),
+            "train_pre_lof_record_ids": pre_ids,
+            "train_post_lof_record_ids": post_ids,
+            "cluster_map": {
+                str(station): int(label)
+                for station, label in sorted(prepared.cluster_maps[rep].items())
+            },
+        }
+        if rep in S2S_REPRESENTATIONS:
+            rep_meta["s2s_covariates"] = list(clustering_policy["s2s_covariates"])
+        representations_payload[rep] = rep_meta
+
+    _reject_removed_hv_epsilon(config_payload, history_policy, clustering_policy)
+    _validate_representations_metadata(representations_payload)
     _validate_split_protocol_payload(
         split_payload,
         config_payload,
@@ -2026,6 +2224,7 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         analysis_magnitude_column=analysis_mag,
         model_num_features=model_num_features,
         outlier_features=outlier_features,
+        clustering_policy=clustering_policy,
         input_hashes=input_hashes,
         config_payload=config_payload,
         period_grid=period_grid,
@@ -2043,6 +2242,7 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         analysis_magnitude_column=analysis_mag,
         model_num_features=model_num_features,
         outlier_features=outlier_features,
+        clustering_policy=clustering_policy,
         input_hashes=input_hashes,
         config=config_payload,
         period_grid=period_grid,
@@ -2074,6 +2274,7 @@ def save_experiment_context(
             analysis_magnitude_column=ctx.analysis_magnitude_column,
             model_num_features=ctx.model_num_features,
             outlier_features=ctx.outlier_features,
+            clustering_policy=ctx.clustering_policy,
             input_hashes=ctx.input_hashes,
             config_payload=ctx.config,
             period_grid=ctx.period_grid,
@@ -2112,6 +2313,7 @@ def save_experiment_context(
         "analysis_magnitude_column": ctx.analysis_magnitude_column,
         "model_num_features": list(ctx.model_num_features),
         "outlier_features": list(ctx.outlier_features),
+        "clustering_policy": ctx.clustering_policy,
         "input_hashes": ctx.input_hashes,
         "config": ctx.config,
         "period_grid": ctx.period_grid,
@@ -2171,6 +2373,7 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         "analysis_magnitude_column",
         "model_num_features",
         "outlier_features",
+        "clustering_policy",
         "input_hashes",
         "config",
         "period_grid",
@@ -2197,6 +2400,7 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
 
     config_payload = dict(payload["config"])
     split_payload = dict(payload["split"])
+    clustering_policy_payload = payload["clustering_policy"]
 
     support_counts = _read_period_matrix_csv(
         base_dir / "support_counts.csv", is_int=True
@@ -2227,6 +2431,7 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         analysis_magnitude_column=str(payload["analysis_magnitude_column"]),
         model_num_features=model_num_features,
         outlier_features=outlier_features,
+        clustering_policy=clustering_policy_payload,
         input_hashes={str(k): str(v) for k, v in payload["input_hashes"].items()},
         config_payload=dict(payload["config"]),
         period_grid=[float(p) for p in payload["period_grid"]],
@@ -2241,41 +2446,30 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
             "Integridade do contexto de experimento violada: context_hash divergente."
         )
 
-    _validate_feature_list(
-        model_num_features,
-        field_name="model_num_features",
-        expected=config.V2_MODEL_NUM_FEATURES,
-        source_name=str(manifest_path),
-    )
-    _validate_feature_list(
-        outlier_features,
-        field_name="outlier_features",
-        expected=config.V2_OUTLIER_FEATURES,
-        source_name=str(manifest_path),
-    )
-    _validate_split_protocol_payload(
-        split_payload,
-        config_payload,
-        analysis_magnitude_column=str(payload["analysis_magnitude_column"]),
-    )
-
-    return ExperimentContext(
+    ctx = ExperimentContext(
         schema_version=str(payload["schema_version"]),
         context_hash=str(payload["context_hash"]),
         publication_version=str(payload["publication_version"]),
         analysis_magnitude_column=str(payload["analysis_magnitude_column"]),
         model_num_features=model_num_features,
         outlier_features=outlier_features,
+        clustering_policy=(
+            dict(clustering_policy_payload)
+            if isinstance(clustering_policy_payload, dict)
+            else clustering_policy_payload
+        ),
         input_hashes={str(k): str(v) for k, v in payload["input_hashes"].items()},
-        config=dict(payload["config"]),
+        config=config_payload,
         period_grid=[float(p) for p in payload["period_grid"]],
         history_policy=dict(payload["history_policy"]),
-        split=dict(payload["split"]),
+        split=split_payload,
         representations=representations,
         profiles=profiles,
         support_counts=support_counts,
         cluster_maps=cluster_maps,
     )
+    _validate_context_compatibility(ctx, source_name=str(manifest_path))
+    return ctx
 
 
 def trace_contributing_records(
@@ -2393,7 +2587,7 @@ def assign_clusters_from_context(
     return out
 
 
-MODEL_BINDING_SCHEMA_VERSION = "psa_v2_model_binding_v4"
+MODEL_BINDING_SCHEMA_VERSION = "psa_v2_model_binding_v5"
 
 
 def _build_split_protocol_binding(context: ExperimentContext) -> dict[str, Any]:
@@ -2463,6 +2657,7 @@ def validate_binding_structure(
         "publication_version",
         "analysis_magnitude_column",
         "model_num_features",
+        "clustering_policy",
         "split_protocol",
         "input_hashes",
     }
@@ -2479,6 +2674,36 @@ def validate_binding_structure(
         field_name="model_num_features",
         source_name=source_name,
     )
+    _validate_clustering_policy(
+        binding["clustering_policy"],
+        source_name=source_name,
+    )
+
+    bound_col = binding.get("cluster_column")
+    if bound_col is not None:
+        rep_binding = binding.get("representation_binding")
+        if not isinstance(rep_binding, dict):
+            raise ValueError(
+                f"Campo 'representation_binding' ausente ou inválido em '{source_name}' "
+                f"para modelo com coluna de cluster {bound_col!r}."
+            )
+        rep = rep_binding.get("representation")
+        if rep not in REP_PROFILE_METHODS:
+            raise ValueError(
+                f"Representação desconhecida em 'representation_binding' de '{source_name}': {rep!r}."
+            )
+        if rep_binding.get("cluster_column") != bound_col:
+            raise ValueError(
+                f"Divergência entre 'cluster_column' ({bound_col!r}) e "
+                f"'representation_binding.cluster_column' ({rep_binding.get('cluster_column')!r}) "
+                f"em '{source_name}'."
+            )
+        expected_method = REP_PROFILE_METHODS[rep]
+        if rep_binding.get("profile_method") != expected_method:
+            raise ValueError(
+                f"Campo 'representation_binding.profile_method' incompatível em '{source_name}': "
+                f"{rep_binding.get('profile_method')!r} (esperado {expected_method!r})."
+            )
 
     proto = binding.get("split_protocol")
     required_proto = {
@@ -2543,6 +2768,7 @@ def build_model_binding(
         rep_meta = {
             "representation": rep,
             "cluster_column": resolved_col,
+            "profile_method": str(meta["profile_method"]),
             "k": int(meta["k"]),
             "random_state": int(meta["random_state"]),
         }
@@ -2554,6 +2780,7 @@ def build_model_binding(
         "publication_version": context.publication_version,
         "analysis_magnitude_column": context.analysis_magnitude_column,
         "model_num_features": list(context.model_num_features),
+        "clustering_policy": dict(context.clustering_policy),
         "split_protocol": _build_split_protocol_binding(context),
         "input_hashes": dict(context.input_hashes),
         "cluster_column": resolved_col,
@@ -2648,9 +2875,11 @@ def validate_model_binding(
         raise ValueError(
             "Hashes dos insumos incompatíveis entre modelo e contexto atual."
         )
-    if binding.get("context_hash") != context.context_hash:
+    if binding.get("clustering_policy") != context.clustering_policy:
         raise ValueError(
-            "Identificador do experimento (context_hash) incompatível entre modelo e contexto."
+            "Política de clusterização (clustering_policy) incompatível entre modelo "
+            f"({binding.get('clustering_policy')!r}) e contexto "
+            f"({context.clustering_policy!r})."
         )
 
     bound_col = binding.get("cluster_column")
@@ -2667,6 +2896,12 @@ def validate_model_binding(
                 f"Representação '{rep}' vinculada ao modelo não existe no contexto."
             )
         ctx_rep = context.representations[rep]
+        if rep_binding.get("profile_method") != ctx_rep.get("profile_method"):
+            raise ValueError(
+                f"Método de perfil (representation_binding.profile_method) incompatível "
+                f"para '{rep}': modelo ({rep_binding.get('profile_method')!r}) vs "
+                f"contexto ({ctx_rep.get('profile_method')!r})."
+            )
         if int(rep_binding.get("k", -1)) != int(ctx_rep["k"]) or int(
             rep_binding.get("random_state", -1)
         ) != int(ctx_rep["random_state"]):
@@ -2675,6 +2910,11 @@ def validate_model_binding(
                 f"(K={rep_binding.get('k')}, seed={rep_binding.get('random_state')}) vs "
                 f"contexto (K={ctx_rep['k']}, seed={ctx_rep['random_state']})."
             )
+
+    if binding.get("context_hash") != context.context_hash:
+        raise ValueError(
+            "Identificador do experimento (context_hash) incompatível entre modelo e contexto."
+        )
 
 
 def format_preparation_summary(prepared: PreparedData) -> str:

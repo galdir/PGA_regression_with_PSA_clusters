@@ -120,11 +120,22 @@ def test_persistence_seam1_roundtrip_preserves_split_hashes_profiles_and_maps(
 
     import config
 
-    assert reloaded.schema_version == "psa_v2_experiment_context_v4"
+    assert reloaded.schema_version == "psa_v2_experiment_context_v5"
     assert reloaded.publication_version == "v0005"
     assert reloaded.analysis_magnitude_column == "gcmt_mw"
     assert reloaded.model_num_features == config.V2_MODEL_NUM_FEATURES
     assert reloaded.outlier_features == config.V2_OUTLIER_FEATURES
+    expected_policy = {
+        "profile_method": "log_hv_and_gmpe_ols_s2s_v1",
+        "period_weighting": "sqrt_delta_log_period",
+        "scaling_policy": "none",
+        "n_init": 50,
+        "s2s_covariates": list(config.V2_MODEL_NUM_FEATURES),
+    }
+    assert reloaded.clustering_policy == expected_policy
+    assert "hv_epsilon" not in reloaded.config
+    assert "hv_epsilon" not in reloaded.history_policy
+    assert "hv_epsilon" not in reloaded.clustering_policy
     assert reloaded.context_hash == saved.context_hash
     assert len(reloaded.input_hashes) == 7
     assert reloaded.input_hashes == prepared.diagnostics["input_hashes"]
@@ -198,6 +209,12 @@ def test_persistence_seam1_roundtrip_preserves_split_hashes_profiles_and_maps(
     assert reloaded.split["counts"]["train_post_lof_records"] == len(post_ids)
 
     pd.testing.assert_frame_equal(reloaded.support_counts, prepared.support_counts)
+    expected_profile_methods = {
+        "spectral_coefs": "log_hv_geometric_mean",
+        "spectral_means": "gmpe_ols_s2s_residual",
+        "spectral_horiz_means": "gmpe_ols_s2s_residual",
+        "spectral_vert_means": "gmpe_ols_s2s_residual",
+    }
     for rep in (
         "spectral_coefs",
         "spectral_means",
@@ -207,8 +224,16 @@ def test_persistence_seam1_roundtrip_preserves_split_hashes_profiles_and_maps(
         pd.testing.assert_frame_equal(reloaded.profiles[rep], prepared.profiles[rep])
         assert reloaded.cluster_maps[rep] == prepared.cluster_maps[rep]
         rep_meta = reloaded.representations[rep]
+        assert rep_meta["profile_method"] == expected_profile_methods[rep]
+        assert rep_meta["period_weighting"] == "sqrt_delta_log_period"
+        assert rep_meta["scaling_policy"] == "none"
         assert rep_meta["k"] == 2
         assert rep_meta["random_state"] == 42
+        assert rep_meta["n_init"] == 50
+        if rep == "spectral_coefs":
+            assert "s2s_covariates" not in rep_meta
+        else:
+            assert rep_meta["s2s_covariates"] == config.V2_MODEL_NUM_FEATURES
         assert rep_meta["train_pre_lof_record_ids"] == pre_ids
         assert rep_meta["cluster_map"] == prepared.cluster_maps[rep]
 
@@ -243,6 +268,7 @@ def _recompute_manifest_hash(context_dir: Path, manifest_payload: dict[str, Any]
         "analysis_magnitude_column": str(manifest_payload["analysis_magnitude_column"]),
         "model_num_features": list(manifest_payload["model_num_features"]),
         "outlier_features": list(manifest_payload["outlier_features"]),
+        "clustering_policy": manifest_payload["clustering_policy"],
         "input_hashes": dict(sorted(manifest_payload["input_hashes"].items())),
         "config": manifest_payload["config"],
         "period_grid": [float(p) for p in manifest_payload["period_grid"]],
@@ -285,12 +311,13 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
     original_raw = manifest_path.read_text(encoding="utf-8")
     original_payload = json.loads(original_raw)
 
-    # 1) Contextos anteriores (v1, v2 e v3) são rejeitados sem migração silenciosa
+    # 1) Contextos anteriores (v1, v2, v3 e v4) são rejeitados sem migração silenciosa
     for legacy_idx, legacy_schema in enumerate(
         (
             "psa_v2_experiment_context_v1",
             "psa_v2_experiment_context_v2",
             "psa_v2_experiment_context_v3",
+            "psa_v2_experiment_context_v4",
         )
     ):
         legacy_dir = tmp_path / f"legacy_context_{legacy_idx}"
@@ -333,12 +360,22 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
         load_experiment_context(context_dir)
 
     # 3) Adulteração sem recálculo de hash é detectada por context_hash antes das regras internas
-    for field_path in ("target_test_ratio_rational", "objective_vector", "protocol_id"):
+    for field_path in (
+        "target_test_ratio_rational",
+        "objective_vector",
+        "protocol_id",
+        "clustering_policy",
+        "profile_method",
+    ):
         tampered = json.loads(original_raw)
         if field_path == "target_test_ratio_rational":
             tampered["split"]["split_info"]["target_test_ratio_rational"]["numerator"] = 2
         elif field_path == "objective_vector":
             tampered["split"]["split_info"]["objective_vector"][0] = 0.0
+        elif field_path == "clustering_policy":
+            tampered["clustering_policy"]["n_init"] = 10
+        elif field_path == "profile_method":
+            tampered["representations"]["spectral_coefs"]["profile_method"] = "legacy_hv"
         else:
             tampered["split"]["split_info"]["protocol_id"] = "other_protocol"
         manifest_path.write_text(
@@ -447,14 +484,82 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
             lambda p: p.__setitem__("outlier_features", ["gcmt_mw", ""]),
             r"outlier_features",
         ),
+        (
+            lambda p: p["clustering_policy"].__setitem__("profile_method", "legacy_hv"),
+            r"clustering_policy\.profile_method",
+        ),
+        (
+            lambda p: p["clustering_policy"].__setitem__("period_weighting", "uniform"),
+            r"clustering_policy\.period_weighting",
+        ),
+        (
+            lambda p: p["clustering_policy"].__setitem__("scaling_policy", "minmax"),
+            r"clustering_policy\.scaling_policy",
+        ),
+        (
+            lambda p: p["clustering_policy"].__setitem__("n_init", 10),
+            r"clustering_policy\.n_init",
+        ),
+        (
+            lambda p: p["clustering_policy"].__setitem__(
+                "s2s_covariates", list(reversed(p["clustering_policy"]["s2s_covariates"]))
+            ),
+            r"clustering_policy\.s2s_covariates",
+        ),
+        (
+            lambda p: p["representations"]["spectral_coefs"].__setitem__(
+                "profile_method", "gmpe_ols_s2s_residual"
+            ),
+            r"representations\.spectral_coefs\.profile_method",
+        ),
+        (
+            lambda p: p["representations"]["spectral_means"].__setitem__(
+                "profile_method", "log_hv_geometric_mean"
+            ),
+            r"representations\.spectral_means\.profile_method",
+        ),
+        (
+            lambda p: p["representations"]["spectral_means"].__setitem__(
+                "period_weighting", "uniform"
+            ),
+            r"representations\.spectral_means\.period_weighting",
+        ),
+        (
+            lambda p: p["representations"]["spectral_means"].__setitem__(
+                "scaling_policy", "minmax"
+            ),
+            r"representations\.spectral_means\.scaling_policy",
+        ),
+        (
+            lambda p: p["representations"]["spectral_means"].__setitem__("n_init", 10),
+            r"representations\.spectral_means\.n_init",
+        ),
+        (
+            lambda p: p["representations"]["spectral_means"].__setitem__(
+                "s2s_covariates", ["gcmt_mw"]
+            ),
+            r"representations\.spectral_means\.s2s_covariates",
+        ),
+        (
+            lambda p: p["config"].__setitem__("hv_epsilon", 1e-6),
+            r"hv_epsilon",
+        ),
+        (
+            lambda p: p["history_policy"].__setitem__("hv_epsilon", 1e-6),
+            r"hv_epsilon",
+        ),
+        (
+            lambda p: p["clustering_policy"].__setitem__("hv_epsilon", 1e-6),
+            r"hv_epsilon",
+        ),
     ]
     for mutator, pattern in tamper_rehash_cases:
         _write_tampered_rehashed(mutator)
         with pytest.raises(ValueError, match=pattern):
             load_experiment_context(context_dir)
 
-    # 4b) Omissão de model_num_features / outlier_features e reordenação sem recálculo de hash
-    for missing_key in ("model_num_features", "outlier_features"):
+    # 4b) Omissão de model_num_features / outlier_features / clustering_policy e reordenação sem recálculo de hash
+    for missing_key in ("model_num_features", "outlier_features", "clustering_policy"):
         tampered_missing = copy.deepcopy(original_payload)
         tampered_missing.pop(missing_key, None)
         manifest_path.write_text(
@@ -488,6 +593,16 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
     with pytest.raises(ValueError, match="model_num_features"):
         save_experiment_context(tampered_features_ctx, tmp_path / "tampered_direct_features")
 
+    tampered_policy_ctx = replace(
+        saved, clustering_policy={**saved.clustering_policy, "n_init": 10}
+    )
+    with pytest.raises(ValueError, match="clustering_policy"):
+        save_experiment_context(tampered_policy_ctx, tmp_path / "tampered_direct_policy")
+
+    tampered_eps_ctx = replace(saved, history_policy={**saved.history_policy, "hv_epsilon": 1e-6})
+    with pytest.raises(ValueError, match="hv_epsilon"):
+        save_experiment_context(tampered_eps_ctx, tmp_path / "tampered_direct_eps")
+
     # 6) Adulteração em artefato associado (support_counts.csv) também é detectada
     manifest_path.write_text(original_raw, encoding="utf-8")
     support_path = context_dir / "support_counts.csv"
@@ -496,7 +611,7 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
     support_df.to_csv(support_path, index_label="period_s")
     with pytest.raises(ValueError, match="context_hash"):
         load_experiment_context(context_dir)
-    assert original_payload["schema_version"] == "psa_v2_experiment_context_v4"
+    assert original_payload["schema_version"] == "psa_v2_experiment_context_v5"
 
 
 def test_persistence_seam2_trace_contributing_records_from_hashes_and_mask(
@@ -610,7 +725,11 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
 
     bound_dir = tmp_path / "bound_pipelines"
     save_pipelines(
-        {"Dummy with PSA clusters_spectral_means": pipe},
+        {
+            "Dummy": pipe,
+            "Dummy with PSA clusters_spectral_means": pipe,
+            "Dummy with PSA clusters_spectral_coefs": pipe,
+        },
         str(bound_dir),
         experiment_context=reloaded,
     )
@@ -619,16 +738,40 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
         experiment_context=reloaded,
         require_binding=True,
     )
+    assert "Dummy" in loaded
     assert "Dummy with PSA clusters_spectral_means" in loaded
+    assert "Dummy with PSA clusters_spectral_coefs" in loaded
 
-    # Diagnóstico de incompatibilidade por protocolo, alvo racional, semente, magnitude, envelope ou context_hash
+    # Diagnóstico de incompatibilidade por protocolo, alvo racional, semente, magnitude, envelope, política ou context_hash
     import config
+
+    expected_policy = {
+        "profile_method": "log_hv_and_gmpe_ols_s2s_v1",
+        "period_weighting": "sqrt_delta_log_period",
+        "scaling_policy": "none",
+        "n_init": 50,
+        "s2s_covariates": list(config.V2_MODEL_NUM_FEATURES),
+    }
+
+    baseline_binding = build_model_binding(reloaded, cluster_col=None)
+    assert baseline_binding["binding_schema_version"] == "psa_v2_model_binding_v5"
+    assert baseline_binding["context_schema_version"] == "psa_v2_experiment_context_v5"
+    assert baseline_binding["clustering_policy"] == expected_policy
+    assert baseline_binding["cluster_column"] is None
+    assert baseline_binding["representation_binding"] is None
+    validate_model_binding(baseline_binding, reloaded)
+
+    coefs_binding = build_model_binding(reloaded, cluster_col="clusters_spectral_coefs")
+    assert coefs_binding["representation_binding"]["profile_method"] == "log_hv_geometric_mean"
+    validate_model_binding(coefs_binding, reloaded)
 
     binding = build_model_binding(reloaded, cluster_col="clusters_spectral_means")
     env = reloaded.split["split_info"]["magnitude_envelope"]
-    assert binding["binding_schema_version"] == "psa_v2_model_binding_v4"
-    assert binding["context_schema_version"] == "psa_v2_experiment_context_v4"
+    assert binding["binding_schema_version"] == "psa_v2_model_binding_v5"
+    assert binding["context_schema_version"] == "psa_v2_experiment_context_v5"
     assert binding["model_num_features"] == config.V2_MODEL_NUM_FEATURES
+    assert binding["clustering_policy"] == expected_policy
+    assert binding["representation_binding"]["profile_method"] == "gmpe_ols_s2s_residual"
     assert binding["split_protocol"]["protocol_id"] == "known_stations_mw_stratified_v3"
     assert binding["split_protocol"]["protocol_version"] == "3.0"
     assert (
@@ -719,6 +862,28 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
             lambda m: m.__setitem__("model_num_features", ["gcmt_mw", "gcmt_mw"]),
             r"model_num_features",
         ),
+        (
+            lambda m: m.pop("clustering_policy", None),
+            r"clustering_policy",
+        ),
+        (
+            lambda m: m["clustering_policy"].__setitem__("n_init", 10),
+            r"clustering_policy\.n_init",
+        ),
+        (
+            lambda m: m["clustering_policy"].__setitem__("hv_epsilon", 1e-6),
+            r"hv_epsilon",
+        ),
+        (
+            lambda m: m["representation_binding"].pop("profile_method", None),
+            r"profile_method",
+        ),
+        (
+            lambda m: m["representation_binding"].__setitem__(
+                "profile_method", "log_hv_geometric_mean"
+            ),
+            r"profile_method",
+        ),
     ]
     for mutator, pattern in structural_cases:
         tampered = json.loads(original_meta_raw)
@@ -734,6 +899,19 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
     meta_path.write_text(json.dumps(reordered_meta, indent=2), encoding="utf-8")
     with pytest.raises(ValueError, match="model_num_features"):
         load_pipelines(str(bound_dir), experiment_context=reloaded, require_binding=True)
+
+    # Divergência de clustering_policy e representation_binding.profile_method é diagnosticada ANTES de context_hash
+    divergent_policy_binding = json.loads(original_meta_raw)
+    divergent_policy_binding["clustering_policy"]["n_init"] = 10
+    divergent_policy_binding["context_hash"] = "0" * 64
+    with pytest.raises(ValueError, match="clustering_policy"):
+        validate_model_binding(divergent_policy_binding, reloaded)
+
+    divergent_rep_binding = json.loads(original_meta_raw)
+    divergent_rep_binding["representation_binding"]["profile_method"] = "custom_s2s_method"
+    divergent_rep_binding["context_hash"] = "0" * 64
+    with pytest.raises(ValueError, match="profile_method"):
+        validate_model_binding(divergent_rep_binding, reloaded)
 
     # Divergência de train_pre_lof_mw_range contra o contexto é diagnosticada ANTES de context_hash
     divergent_range = json.loads(original_meta_raw)
@@ -752,11 +930,12 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
     with pytest.raises(ValueError, match="(?i)target_test_ratio_rational|alvo"):
         load_pipelines(str(bound_dir), experiment_context=reloaded, require_binding=True)
 
-    # Vínculos anteriores (v1, v2 e v3) são rejeitados com orientação de regeneração e retreinamento
+    # Vínculos anteriores (v1, v2, v3 e v4) são rejeitados com orientação de regeneração e retreinamento
     for legacy_version in (
         "psa_v2_model_binding_v1",
         "psa_v2_model_binding_v2",
         "psa_v2_model_binding_v3",
+        "psa_v2_model_binding_v4",
     ):
         legacy_meta = json.loads(original_meta_raw)
         legacy_meta["binding_schema_version"] = legacy_version
@@ -779,3 +958,32 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
     save_pipelines({"Legacy Model": pipe}, str(legacy_dir))
     with pytest.raises(ValueError, match="histórico|vínculo"):
         load_pipelines(str(legacy_dir), experiment_context=reloaded, require_binding=True)
+
+
+def test_persistence_existing_v4_scientific_results_preserved_readonly_and_rejected():
+    """Artefatos v4 existentes em paper_1_results_revised/ permanecem intactos e são rejeitados."""
+    import hashlib
+
+    from evaluation import load_pipelines
+
+    results_root = Path(__file__).resolve().parents[1] / "paper_1_results_revised"
+    context_dir = results_root / "experiment_context"
+    pipelines_dir = results_root / "trained_pipelines"
+    tracked_files = sorted(
+        p for p in [*context_dir.rglob("*"), *pipelines_dir.rglob("*")] if p.is_file()
+    )
+    assert tracked_files, "Esperava artefatos v4 existentes em paper_1_results_revised/"
+    hashes_before = {
+        str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in tracked_files
+    }
+
+    with pytest.raises(ValueError, match="psa_v2_experiment_context_v4|incompatível|v5"):
+        load_experiment_context(context_dir)
+
+    with pytest.raises(ValueError, match="psa_v2_model_binding_v4|incompatível|v5"):
+        load_pipelines(pipelines_dir, require_binding=True)
+
+    hashes_after = {
+        str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in tracked_files
+    }
+    assert hashes_before == hashes_after
