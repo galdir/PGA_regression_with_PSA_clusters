@@ -17,6 +17,8 @@ from sklearn.metrics import root_mean_squared_error
 import numpy as np
 import pandas as pd
 
+from evaluation import validate_positive_finite
+
 def get_preprocessor(num_attributes: list, cat_attributes: list = None) -> ColumnTransformer:
     """
     Cria o ColumnTransformer contendo as etapas de pré-processamento.
@@ -184,8 +186,13 @@ def tune_random_forest(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Ser
                        n_trials: int = 300, random_state: int = 42):
     """
     Executa a busca de hiperparâmetros para o Random Forest usando Optuna e GroupKFold
-    (agrupando pelos IDs dos terremotos para evitar Data Leakage).
+    (agrupando pelos IDs dos terremotos para evitar Data Leakage) diretamente em log(PGA).
+
+    Espera ``y_train`` em escala linear com valores finitos e estritamente positivos
+    (``> 0``), levantando ``ValueError`` caso contrário antes de aplicar ``np.log``.
     """
+    y_train_log = np.log(validate_positive_finite(y_train, name="y_train"))
+
     def objective(trial):
         param = {
             'n_estimators': trial.suggest_int('n_estimators', 100, 2000),
@@ -197,18 +204,13 @@ def tune_random_forest(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Ser
             'n_jobs': -1
         }
 
-        reg = TransformedTargetRegressor(
-            regressor=RandomForestRegressor(**param),
-            func=np.log,
-            inverse_func=np.exp
-        )
         pipeline = Pipeline(steps=[
             ('preprocessor', preprocessor),
-            ('model', reg)
+            ('model', RandomForestRegressor(**param))
         ])
 
         gkf = GroupKFold(n_splits=5)
-        score = cross_val_score(pipeline, X_train, y_train, cv=gkf, groups=groups,
+        score = cross_val_score(pipeline, X_train, y_train_log, cv=gkf, groups=groups,
                                 scoring='neg_root_mean_squared_error').mean()
         return score
 
@@ -224,8 +226,13 @@ def tune_xgboost(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series,
                  preprocessor: ColumnTransformer, n_trials: int = 300, random_state: int = 42):
     """
     Executa a busca de hiperparâmetros para o XGBoost usando Optuna e GroupKFold 
-    (agrupando pelos IDs dos terremotos para evitar Data Leakage).
+    (agrupando pelos IDs dos terremotos para evitar Data Leakage) diretamente em log(PGA).
+
+    Espera ``y_train`` em escala linear com valores finitos e estritamente positivos
+    (``> 0``), levantando ``ValueError`` caso contrário antes de aplicar ``np.log``.
     """
+    y_train_log = np.log(validate_positive_finite(y_train, name="y_train"))
+
     def objective(trial):
         param = {
             'objective': 'reg:squarederror',
@@ -247,18 +254,17 @@ def tune_xgboost(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series,
         rmses = []
         best_iterations = []
         
-        # Loop manual para avaliar o erro no espaço exponencial e usar Pruning (Optuna)
+        # Loop manual para avaliar o erro diretamente em log(PGA) e usar Pruning (Optuna)
         for step, (train_idx, val_idx) in enumerate(gkf.split(X_train, y_train, groups=groups)):
-            X_train_fold, y_train_fold = X_train.iloc[train_idx], y_train.iloc[train_idx]
-            X_val_fold, y_val_fold = X_train.iloc[val_idx], y_train.iloc[val_idx]
+            X_train_fold = X_train.iloc[train_idx]
+            X_val_fold = X_train.iloc[val_idx]
             
             # Evita Data Leakage processando separadamente
             X_train_processed = preprocessor.fit_transform(X_train_fold)
             X_val_processed = preprocessor.transform(X_val_fold)
             
-            # Aplica transformação logarítmica do Target
-            y_train_fold_log = np.log(y_train_fold)
-            y_val_fold_log = np.log(y_val_fold)
+            y_train_fold_log = y_train_log[train_idx]
+            y_val_fold_log = y_train_log[val_idx]
             
             model = xgb.XGBRegressor(**param)
             
@@ -269,9 +275,9 @@ def tune_xgboost(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series,
                 verbose=False
             )
             
-            # Calcula o RMSE no espaço original (após inverter o log com np.exp)
-            preds = np.exp(model.predict(X_val_processed))
-            rmses.append(root_mean_squared_error(y_val_fold, preds))
+            # Calcula o RMSE diretamente no espaço logarítmico
+            preds_log = model.predict(X_val_processed)
+            rmses.append(root_mean_squared_error(y_val_fold_log, preds_log))
             best_iterations.append(model.best_iteration)
             
             # Reporta a média atual para o Optuna; aborta a Trial se for ruim demais
@@ -308,8 +314,14 @@ def tune_xgboost(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series,
 def tune_dnn(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series, 
              preprocessor: ColumnTransformer, n_trials: int = 100, random_state: int = 42):
     """
-    Executa a busca de hiperparâmetros para a Deep Neural Network usando Optuna e GroupKFold.
+    Executa a busca de hiperparâmetros para a Deep Neural Network usando Optuna e GroupKFold
+    diretamente em log(PGA).
+
+    Espera ``y_train`` em escala linear com valores finitos e estritamente positivos
+    (``> 0``), levantando ``ValueError`` caso contrário antes de aplicar ``np.log``.
     """
+    y_train_log_all = np.log(validate_positive_finite(y_train, name="y_train"))
+
     def objective(trial):
         n_hidden_layers = trial.suggest_int("n_hidden_layers", 1, 3)
         n_neurons = trial.suggest_int("n_neurons", 16, 512, log=True)
@@ -323,14 +335,14 @@ def tune_dnn(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series,
         best_epochs = []
 
         for step, (train_idx, val_idx) in enumerate(gkf.split(X_train, y_train, groups=groups)):
-            X_train_fold, y_train_fold = X_train.iloc[train_idx], y_train.iloc[train_idx]
-            X_val_fold, y_val_fold = X_train.iloc[val_idx], y_train.iloc[val_idx]
+            X_train_fold = X_train.iloc[train_idx]
+            X_val_fold = X_train.iloc[val_idx]
 
             X_train_processed = preprocessor.fit_transform(X_train_fold)
             X_val_processed = preprocessor.transform(X_val_fold)
 
-            y_train_log = np.log(y_train_fold)
-            y_val_log = np.log(y_val_fold)
+            y_train_log = y_train_log_all[train_idx]
+            y_val_log = y_train_log_all[val_idx]
 
             model = build_dnn_model(n_hidden_layers, n_neurons, activation, learning_rate, dropout_rate, optimizer)
             es = tf.keras.callbacks.EarlyStopping(monitor='val_rmse', mode='min', patience=10, restore_best_weights=True)
@@ -341,12 +353,12 @@ def tune_dnn(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series,
                 epochs=100, batch_size=32, callbacks=[es], verbose=0
             )
 
-            preds = np.exp(model.predict(X_val_processed, verbose=0)).flatten()
+            preds_log = model.predict(X_val_processed, verbose=0).flatten()
             
-            if np.isnan(preds).any() or np.isinf(preds).any():
+            if np.isnan(preds_log).any() or np.isinf(preds_log).any():
                 raise optuna.TrialPruned("Model diverged resulting in NaN/Inf predictions.")
                 
-            rmses.append(root_mean_squared_error(y_val_fold, preds))
+            rmses.append(root_mean_squared_error(y_val_log, preds_log))
             
             val_rmse_history = history.history['val_rmse']
             best_epochs.append(np.argmin(val_rmse_history) + 1)

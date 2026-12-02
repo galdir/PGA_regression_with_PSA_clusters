@@ -46,12 +46,14 @@ Argumentos
 Saída e efeitos observáveis
 ---------------------------
 Grava ``tuning_results_<modelo>[_<cluster>].json`` em ``config.RESULTS_DIR`` com
-``best_score_neg_rmse`` e ``best_params``.
+``objective_metric`` igual a ``"neg_log_rmse"``, ``best_score_neg_log_rmse`` e
+``best_params``.
 
 Nota metodológica
 -----------------
-Esta migração não reajusta LOF ou clusters dentro de cada fold do tuning e não
-altera espaços de busca, métricas ou hiperparâmetros.
+A otimização maximiza ``neg_root_mean_squared_error`` diretamente em ``log(PGA)``
+(logaritmo natural), mantendo inalterados os espaços de busca e o protocolo de
+LOF/clusters sobre o treino.
 """
 
 from __future__ import annotations
@@ -170,7 +172,8 @@ def run_tuning_flow(
         random_state=resolved_random_state,
     )
     results = {
-        "best_score_neg_rmse": study.best_value,
+        "objective_metric": "neg_log_rmse",
+        "best_score_neg_log_rmse": study.best_value,
         "best_params": study.best_params,
     }
 

@@ -45,9 +45,10 @@ Saída e efeitos observáveis
 
 Nota metodológica
 -----------------
-Esta migração não altera hiperparâmetros, métricas ou a validação interna da
-DNN (``GroupShuffleSplit`` agrupado por ``seismic_id``) nem reajusta LOF/clusters
-dentro de folds.
+A avaliação reporta conjuntamente escala linear e ``log(PGA)`` (``test_log_rmse``
+e ``log_r2``). Arquivos ``tuning_results_*.json`` existentes são validados quanto
+à métrica ``objective_metric == "neg_log_rmse"`` e rejeitados com ``ValueError``
+caso sejam legados ou malformados. Não reajusta LOF/clusters dentro de folds.
 """
 
 from __future__ import annotations
@@ -79,8 +80,10 @@ from data_preparation import (
     save_experiment_context,
 )
 from evaluation import (
+    compute_regression_metrics,
     load_pipelines,
     model_experiment,
+    print_test_metrics,
     save_experiments_results,
     save_pipelines,
 )
@@ -109,12 +112,45 @@ def set_global_seeds(seed: int) -> None:
 
 
 def _get_tuned_params(model_key: str, results_dir: Path) -> dict[str, Any]:
-    """Lê os parâmetros do arquivo gerado pelo run_tuning.py, caso exista."""
+    """Lê e valida os parâmetros do arquivo gerado pelo run_tuning.py, caso exista."""
     param_file = results_dir / f"tuning_results_{model_key}.json"
-    if param_file.is_file():
-        with param_file.open("r", encoding="utf-8") as f:
-            return json.load(f).get("best_params", {})
-    return {}
+    if not param_file.is_file():
+        return {}
+
+    try:
+        payload = json.loads(param_file.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"Arquivo de tuning '{param_file}' malformado ({exc}). "
+            "Reexecute o tuning via run_tuning.py para gerar parâmetros válidos em log(PGA)."
+        ) from exc
+
+    if not isinstance(payload, dict):
+        raise ValueError(
+            f"Arquivo de tuning '{param_file}' inválido: esperado objeto JSON. "
+            "Reexecute o tuning via run_tuning.py."
+        )
+
+    objective_metric = payload.get("objective_metric")
+    score = payload.get("best_score_neg_log_rmse")
+    best_params = payload.get("best_params")
+
+    has_valid_score = (
+        isinstance(score, (int, float))
+        and not isinstance(score, bool)
+        and bool(np.isfinite(score))
+    )
+    has_valid_params = isinstance(best_params, dict) and len(best_params) > 0
+
+    if objective_metric != "neg_log_rmse" or not has_valid_score or not has_valid_params:
+        raise ValueError(
+            f"Arquivo de tuning '{param_file}' legado ou incompatível "
+            "(esperado objective_metric='neg_log_rmse', best_score_neg_log_rmse "
+            "finito não-booleano e best_params não vazio). "
+            "Reexecute o tuning via run_tuning.py."
+        )
+
+    return best_params
 
 
 def _evaluate_predictions(
@@ -124,21 +160,12 @@ def _evaluate_predictions(
     target_col: str = "peak_ground_acceleration",
     confidence: float = 0.95,
 ) -> list[float]:
-    """Calcula RMSE, R2 e intervalo de confiança no espaço original de PGA."""
-    y_true = df_test[target_col].to_numpy().flatten()
-    y_pred = np.asarray(predictions).flatten()
-    test_rmse = float(root_mean_squared_error(y_true, y_pred))
-    r2 = float(r2_score(y_true, y_pred))
-    squared_errors = (y_pred - y_true) ** 2
-    conf_interval = np.sqrt(
-        stats.t.interval(
-            confidence,
-            len(squared_errors) - 1,
-            loc=np.mean(squared_errors),
-            scale=stats.sem(squared_errors),
-        )
+    """Calcula RMSE, R2, intervalo de confiança e métricas em log(PGA)."""
+    return compute_regression_metrics(
+        df_test[target_col],
+        predictions,
+        confidence=confidence,
     )
-    return [test_rmse, r2, float(conf_interval[0]), float(conf_interval[1])]
 
 
 def _train_evaluate_dnn(
@@ -202,8 +229,7 @@ def _train_evaluate_dnn(
 
     predictions = np.exp(pipeline.predict(df_test)).flatten()
     metrics = _evaluate_predictions(df_test, predictions)
-    print(f"  -> Test RMSE: {metrics[0]:.4f}")
-    print(f"  -> Test R2: {metrics[1]:.4f}")
+    print_test_metrics(metrics)
 
     experiments[model_name] = metrics
     trained_pipelines[model_name] = pipeline
@@ -387,7 +413,10 @@ def run_training_pipeline(
             preds = pipeline.predict(df_test)
             if model_name.startswith("Deep Neural Network"):
                 preds = np.exp(preds)
-            experiments[model_name] = _evaluate_predictions(df_test, preds)
+            metrics = _evaluate_predictions(df_test, preds)
+            print(f"Avaliando pipeline carregado: {model_name}")
+            print_test_metrics(metrics)
+            experiments[model_name] = metrics
     else:
         print("\n2. Preparando e treinando modelos com V2_MODEL_NUM_FEATURES (gcmt_mw)...")
         rf_params = _get_tuned_params("rf", resolved_results_dir)
@@ -490,7 +519,14 @@ def run_training_pipeline(
     df_results = pd.DataFrame.from_dict(
         experiments,
         orient="index",
-        columns=["Test RMSE", "R2", "CI Lower", "CI Upper"],
+        columns=[
+            "Test RMSE",
+            "R2",
+            "CI Lower",
+            "CI Upper",
+            "Test Log RMSE",
+            "Log R2",
+        ],
     )
     df_results.index.name = "Model"
     df_results.sort_values(by="Test RMSE", ascending=True, inplace=True)

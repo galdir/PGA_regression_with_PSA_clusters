@@ -18,10 +18,112 @@ from psa_v2 import (
     validate_model_binding,
 )
 
+def validate_positive_finite(values, *, name: str) -> np.ndarray:
+    """Valida que todos os valores são finitos e estritamente positivos (> 0) para ``np.log``.
+
+    Parâmetros
+    ----------
+    values : array-like
+        Vetor ou série numérica a ser validada.
+    name : str
+        Nome do vetor usado na mensagem de erro diagnóstica.
+
+    Retorno
+    -------
+    np.ndarray
+        Vetor 1D ``float64`` validado.
+
+    Exceções
+    --------
+    ValueError
+        Levantada quando ``values`` está vazio, contém ``NaN``/``Inf`` ou valores ``<= 0``.
+    """
+    arr = np.asarray(values, dtype=float).ravel()
+    if arr.size == 0:
+        raise ValueError(
+            f"Valores inválidos para log(PGA) em '{name}': o vetor não pode estar vazio."
+        )
+    if not np.isfinite(arr).all():
+        raise ValueError(
+            f"Valores inválidos para log(PGA) em '{name}': encontrados valores não finitos (NaN ou Inf)."
+        )
+    if not (arr > 0).all():
+        raise ValueError(
+            f"Valores inválidos para log(PGA) em '{name}': todos os valores devem ser estritamente positivos (> 0)."
+        )
+    return arr
+
+
+def compute_regression_metrics(
+    y_true,
+    y_pred,
+    *,
+    confidence: float = 0.95,
+) -> list[float]:
+    """Calcula métricas em escala linear e em ``log(PGA)`` (logaritmo natural).
+
+    Parâmetros
+    ----------
+    y_true : array-like
+        Valores observados de PGA reportada (finitos e ``> 0``).
+    y_pred : array-like
+        Valores previstos de PGA em escala linear (finitos e ``> 0``).
+    confidence : float, opcional
+        Nível de confiança para o intervalo t-Student dos erros quadráticos.
+
+    Retorno
+    -------
+    list[float]
+        Lista com 6 métricas: ``[test_rmse, r2, conf_interval_lower, conf_interval_upper, test_log_rmse, log_r2]``.
+
+    Exceções
+    --------
+    ValueError
+        Levantada quando ``y_true`` ou ``y_pred`` contém valores não finitos ou ``<= 0``.
+    """
+    y_true_arr = validate_positive_finite(y_true, name="y_true")
+    y_pred_arr = validate_positive_finite(y_pred, name="y_pred")
+
+    test_rmse = float(root_mean_squared_error(y_true_arr, y_pred_arr))
+    r2 = float(r2_score(y_true_arr, y_pred_arr))
+    squared_errors = (y_pred_arr - y_true_arr) ** 2
+    conf_interval = np.sqrt(
+        stats.t.interval(
+            confidence,
+            len(squared_errors) - 1,
+            loc=np.mean(squared_errors),
+            scale=stats.sem(squared_errors),
+        )
+    )
+
+    y_true_log = np.log(y_true_arr)
+    y_pred_log = np.log(y_pred_arr)
+    test_log_rmse = float(root_mean_squared_error(y_true_log, y_pred_log))
+    log_r2 = float(r2_score(y_true_log, y_pred_log))
+
+    return [
+        test_rmse,
+        r2,
+        float(conf_interval[0]),
+        float(conf_interval[1]),
+        test_log_rmse,
+        log_r2,
+    ]
+
+
+def print_test_metrics(metrics: list[float]) -> None:
+    """Imprime as métricas de teste em escala linear e ``log(PGA)``."""
+    test_rmse, r2, _, _, test_log_rmse, log_r2 = metrics
+    print(f"  -> Test RMSE: {test_rmse:.4f}")
+    print(f"  -> Test R2: {r2:.4f}")
+    print(f"  -> Test Log RMSE: {test_log_rmse:.4f}")
+    print(f"  -> Test Log R2: {log_r2:.4f}")
+
+
 def model_experiment(train_set: pd.DataFrame, test_set: pd.DataFrame, pipeline, experiments_dict: dict, experiment_name: str, target_col: str = 'peak_ground_acceleration', confidence: float = 0.95):
     """
-    Treina o pipeline, calcula as predições e métricas (RMSE, R2, Intervalo de Confiança),
-    e armazena os resultados em um dicionário.
+    Treina o pipeline, calcula as predições e métricas em escala linear e log(PGA)
+    (RMSE, R2, Intervalo de Confiança, Log RMSE, Log R2), e armazena os resultados em um dicionário.
     """
     print(f"Executando experimento: {experiment_name}...")
     
@@ -35,25 +137,17 @@ def model_experiment(train_set: pd.DataFrame, test_set: pd.DataFrame, pipeline, 
 
     # Avaliação no teste
     predictions = pipeline.predict(test_set)
-    test_rmse = root_mean_squared_error(test_set[target_col], predictions)
-    print(f"  -> Test RMSE: {test_rmse:.4f}")
-    
-    r2 = r2_score(test_set[target_col], predictions)
-    print(f"  -> Test R2: {r2:.4f}")
-
-    # Cálculo do intervalo de confiança para os erros ao quadrado
-    y_true = test_set[target_col].values.flatten()
-    y_pred = np.array(predictions).flatten()
-    squared_errors = (y_pred - y_true) ** 2
-        
-    conf_interval = np.sqrt(stats.t.interval(confidence, len(squared_errors) - 1,
-                             loc=np.mean(squared_errors),
-                             scale=stats.sem(squared_errors)))
+    metrics = compute_regression_metrics(
+        test_set[target_col],
+        predictions,
+        confidence=confidence,
+    )
+    print_test_metrics(metrics)
     
     # Armazenar resultados
-    experiments_dict[experiment_name] = [test_rmse, r2, conf_interval[0], conf_interval[1]]
+    experiments_dict[experiment_name] = metrics
 
-    return test_rmse, r2, pipeline, experiments_dict
+    return metrics[0], metrics[1], pipeline, experiments_dict
 
 
 def _infer_cluster_col_from_pipeline_name(pipeline_name: str) -> str | None:
@@ -180,9 +274,23 @@ def load_pipelines(
 
 
 def save_experiments_results(experiments_dict: dict, filename: str):
-    """Salva os resultados dos experimentos em um arquivo CSV para facilitar a leitura."""
-    df = pd.DataFrame.from_dict(experiments_dict, orient='index', 
-                                columns=['test_rmse', 'r2', 'conf_interval_lower', 'conf_interval_upper'])
+    """Salva os resultados dos experimentos em CSV (6 métricas por modelo: linear e log(PGA)).
+
+    Espera que cada entrada de ``experiments_dict`` contenha 6 valores na ordem:
+    ``test_rmse, r2, conf_interval_lower, conf_interval_upper, test_log_rmse, log_r2``.
+    """
+    df = pd.DataFrame.from_dict(
+        experiments_dict,
+        orient='index',
+        columns=[
+            'test_rmse',
+            'r2',
+            'conf_interval_lower',
+            'conf_interval_upper',
+            'test_log_rmse',
+            'log_r2',
+        ],
+    )
     
     # Criar diretório se não existir
     os.makedirs(os.path.dirname(filename), exist_ok=True)
