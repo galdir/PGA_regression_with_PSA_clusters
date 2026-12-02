@@ -61,6 +61,11 @@ def _enumerate_lexicographic_optima(
     r_tot = sum(r_s_tot.values())
     e_tot = sum(e_s_tot.values())
 
+    min_mw = min(event_mw.values())
+    max_mw = max(event_mw.values())
+    min_events = [ev for ev in events if event_mw[ev] == min_mw]
+    max_events = [ev for ev in events if event_mw[ev] == max_mw]
+
     feasible: list[tuple[tuple[Fraction, ...], dict[str, int]]] = []
     for bits in product((0, 1), repeat=len(events)):
         assign = dict(zip(events, bits))
@@ -73,6 +78,11 @@ def _enumerate_lexicographic_optima(
             for s in STRATA_ORDER
         }
         if any(e_s_test[s] == 0 or e_s_test[s] == e_s_tot[s] for s in STRATA_ORDER):
+            continue
+        # Restrição v3: ao menos 1 Evento de M_min e 1 de M_max no treino (assign == 0)
+        if not any(assign[ev] == 0 for ev in min_events) or not any(
+            assign[ev] == 0 for ev in max_events
+        ):
             continue
 
         r_s_test = {
@@ -153,7 +163,8 @@ def test_stratified_split_boundaries_protocol_metadata_and_oracle(tmp_path: Path
     assert result.test_df is not None
 
     info = result.split_info
-    assert info["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert info["protocol_id"] == "known_stations_mw_stratified_v3"
+    assert info["protocol_version"] == "3.0"
     assert "primary_optimum" not in info
     assert "test_event_count" not in result.diagnostics["config"]
 
@@ -275,9 +286,9 @@ def test_stratified_split_distinguishes_close_fractional_objectives(tmp_path: Pa
     # diferença = 3.94e-6!
     rows: list[dict[str, Any]] = []
 
-    # S0: 2 eventos, 1 e 4 reg -> r0=1/5 = 0.2 (dev 0)
-    _add_event_rows(rows, "E0_t", 5.8, "STA_A", 1)
-    _add_event_rows(rows, "E0_tr", 5.9, "STA_A", 4)
+    # S0: 2 eventos, 1 e 4 reg -> r0=1/5 = 0.2 (dev 0); E0_tr define M_min no treino
+    _add_event_rows(rows, "E0_t", 5.9, "STA_A", 1)
+    _add_event_rows(rows, "E0_tr", 5.8, "STA_A", 4)
     # S1: R1 = 501; E1_a (100 reg, STA_LINK) -> dev |100/501 - 1/5| = 1/2505 (~0.00039920)
     _add_event_rows(rows, "E1_a", 6.2, "STA_LINK", 100)
     _add_event_rows(rows, "E1_tr", 6.3, "STA_A", 401)
@@ -352,15 +363,14 @@ def test_stratified_split_tie_breaking_infeasible_train_pref_and_invariances(
     assert res_base.split_info["train_event_ids"] == expected_train
     assert res_base.split_info["test_event_ids"] == expected_test
 
-    # Reordenar linhas, alterar PGA/depth/features e alterar Mw dentro dos mesmos estratos
-    # (inclusive trocando qual Evento do estrato >7.2 tem a maior magnitude: S3_A=8.5, S3_B=7.3).
-    mw_swap = {"S3_A": 8.5, "S3_B": 7.3}
+    # Reordenar linhas, alterar PGA/depth/features e alterar Mw preservando estratos e conjuntos E_min/E_max
+    mw_preserve_ext = {"S0_A": 5.4, "S1_A": 6.15, "S2_B": 7.05, "S3_B": 8.6}
     mod_rows = [
         {
             **r,
             "peak_ground_acceleration": float(r["peak_ground_acceleration"]) * 4.2,
             "depth": float(r["depth"]) + 20.0,
-            "gcmt_mw": mw_swap.get(str(r["seismic_id"]), float(r["gcmt_mw"])),
+            "gcmt_mw": mw_preserve_ext.get(str(r["seismic_id"]), float(r["gcmt_mw"])),
         }
         for r in reversed(rows)
     ]
@@ -377,6 +387,31 @@ def test_stratified_split_tie_breaking_infeasible_train_pref_and_invariances(
     assert res_mod.split_info["test_event_ids"] == res_base.split_info["test_event_ids"]
     assert res_mod.split_info["train_record_ids"] == res_base.split_info["train_record_ids"]
     assert res_mod.split_info["test_record_ids"] == res_base.split_info["test_record_ids"]
+
+    # Deslocar qual Evento define M_max (S3_A=8.5, S3_B=7.3) mantém o novo extremo no treino
+    # e atualiza magnitude_envelope.
+    mw_shift_ext = {"S3_A": 8.5, "S3_B": 7.3}
+    shift_rows = [
+        {
+            **r,
+            "gcmt_mw": mw_shift_ext.get(str(r["seismic_id"]), float(r["gcmt_mw"])),
+        }
+        for r in rows
+    ]
+    pga_shift, psa_shift = build_v2_fixture(tmp_path / "shift", pga_rows=shift_rows)
+    res_shift = prepare_data(
+        use_v2=True,
+        pga_path=str(pga_shift),
+        psa_v2_dir=str(psa_shift),
+        random_state=42,
+        prep_config={"target_test_ratio": 0.5},
+    )
+    assert res_shift.split_info is not None
+    assert "S3_A" in res_shift.split_info["train_event_ids"]
+    assert "S3_B" in res_shift.split_info["test_event_ids"]
+    assert res_shift.split_info["magnitude_envelope"]["eligible_max_mw"] == 8.5
+    assert res_shift.split_info["magnitude_envelope"]["max_event_ids"] == ["S3_A"]
+    assert res_shift.split_info["invariants"]["test_mw_within_train_envelope"] is True
 
 
 def test_stratified_split_config_strata_and_support_errors(tmp_path: Path):
@@ -606,7 +641,23 @@ def test_stratified_split_snapshot_v0005_targets_support_and_reproducibility():
     assert res1.support_counts is not None
 
     info = res1.split_info
-    assert info["protocol_id"] == "known_stations_mw_stratified_v2"
+    assert info["protocol_id"] == "known_stations_mw_stratified_v3"
+    assert info["protocol_version"] == "3.0"
+    assert info["magnitude_envelope"] == {
+        "policy": "at_least_one_min_and_max_in_train",
+        "magnitude_column": "gcmt_mw",
+        "eligible_min_mw": 5.6,
+        "eligible_max_mw": 8.2,
+        "min_event_ids": ["20010109014614A"],
+        "max_event_ids": ["20170908044917A"],
+        "train_pre_lof_min_mw": 5.6,
+        "train_pre_lof_max_mw": 8.2,
+        "test_min_mw": 5.9,
+        "test_max_mw": 7.7,
+    }
+    assert info["invariants"]["test_mw_within_train_envelope"] is True
+    assert info["counts"]["train_events"] == 57
+    assert info["counts"]["test_events"] == 15
     assert info["target_test_ratio_rational"] == {
         "numerator": 1,
         "denominator": 5,
@@ -653,3 +704,136 @@ def test_stratified_split_snapshot_v0005_targets_support_and_reproducibility():
         for p in [pga_path, *sorted(psa_dir.iterdir())]
     }
     assert after == before
+
+
+def test_stratified_split_v3_retains_unique_extremes_in_train(tmp_path: Path):
+    """Slice 1 (v3): extremos únicos permanecem no treino mesmo piorando o equilíbrio."""
+    rows: list[dict[str, Any]] = []
+    # Sem restrição de extremos, S0_MIN (1 reg) e S3_MAX (1 reg) iriam ao teste para atingir 1/5 = 0.2 exato.
+    # Em v3, S0_MIN e S3_MAX devem permanecer no treino pré-LOF, enviando S0_B e S3_A ao teste.
+    _add_event_rows(rows, "S0_MIN", 5.5, "STA1", 1)
+    _add_event_rows(rows, "S0_B", 6.0, "STA1", 4)
+    _add_event_rows(rows, "S1_A", 6.2, "STA1", 1)
+    _add_event_rows(rows, "S1_B", 6.4, "STA1", 4)
+    _add_event_rows(rows, "S2_A", 6.8, "STA1", 1)
+    _add_event_rows(rows, "S2_B", 7.0, "STA1", 4)
+    _add_event_rows(rows, "S3_A", 7.4, "STA1", 4)
+    _add_event_rows(rows, "S3_MAX", 8.2, "STA1", 1)
+
+    pga_path, psa_dir = build_v2_fixture(tmp_path / "unique_ext", pga_rows=rows)
+    res = prepare_data(use_v2=True, pga_path=str(pga_path), psa_v2_dir=str(psa_dir))
+    info = res.split_info
+    assert info is not None
+    assert info["protocol_id"] == "known_stations_mw_stratified_v3"
+    assert info["protocol_version"] == "3.0"
+    assert "S0_MIN" in info["train_event_ids"]
+    assert "S3_MAX" in info["train_event_ids"]
+    assert "S0_B" in info["test_event_ids"]
+    assert "S3_A" in info["test_event_ids"]
+    assert info["invariants"]["test_mw_within_train_envelope"] is True
+    assert info["invariants"]["all_passed"] is True
+    assert info["magnitude_envelope"] == {
+        "policy": "at_least_one_min_and_max_in_train",
+        "magnitude_column": "gcmt_mw",
+        "eligible_min_mw": 5.5,
+        "eligible_max_mw": 8.2,
+        "min_event_ids": ["S0_MIN"],
+        "max_event_ids": ["S3_MAX"],
+        "train_pre_lof_min_mw": 5.5,
+        "train_pre_lof_max_mw": 8.2,
+        "test_min_mw": 6.0,
+        "test_max_mw": 7.4,
+    }
+
+
+def test_stratified_split_v3_tied_extremes_allow_other_tied_event_in_test(tmp_path: Path):
+    """Slice 1b (v3): empates em M_min/M_max exigem apenas 1 no treino, liberando outro ao teste."""
+    rows: list[dict[str, Any]] = []
+    _add_event_rows(rows, "S0_MIN_A", 5.5, "STA1", 4)
+    _add_event_rows(rows, "S0_MIN_B", 5.5, "STA1", 1)
+    _add_event_rows(rows, "S1_A", 6.2, "STA1", 1)
+    _add_event_rows(rows, "S1_B", 6.4, "STA1", 4)
+    _add_event_rows(rows, "S2_A", 6.8, "STA1", 1)
+    _add_event_rows(rows, "S2_B", 7.0, "STA1", 4)
+    _add_event_rows(rows, "S3_MAX_A", 8.2, "STA1", 4)
+    _add_event_rows(rows, "S3_MAX_B", 8.2, "STA1", 1)
+
+    pga_path, psa_dir = build_v2_fixture(tmp_path / "tied_ext", pga_rows=rows)
+    res = prepare_data(use_v2=True, pga_path=str(pga_path), psa_v2_dir=str(psa_dir))
+    info = res.split_info
+    assert info is not None
+    assert "S0_MIN_A" in info["train_event_ids"]
+    assert "S0_MIN_B" in info["test_event_ids"]
+    assert "S3_MAX_A" in info["train_event_ids"]
+    assert "S3_MAX_B" in info["test_event_ids"]
+    assert info["invariants"]["test_mw_within_train_envelope"] is True
+    assert info["magnitude_envelope"] == {
+        "policy": "at_least_one_min_and_max_in_train",
+        "magnitude_column": "gcmt_mw",
+        "eligible_min_mw": 5.5,
+        "eligible_max_mw": 8.2,
+        "min_event_ids": ["S0_MIN_A", "S0_MIN_B"],
+        "max_event_ids": ["S3_MAX_A", "S3_MAX_B"],
+        "train_pre_lof_min_mw": 5.5,
+        "train_pre_lof_max_mw": 8.2,
+        "test_min_mw": 5.5,
+        "test_max_mw": 8.2,
+    }
+
+
+def test_stratified_split_v3_infeasible_conflict_with_extremes(tmp_path: Path):
+    """Slice 1c (v3): conflito conjunto entre cobertura de extremos e estações/estratos falha explicitamente."""
+    rows: list[dict[str, Any]] = []
+    _add_event_rows(rows, "S0_A", 5.8, "STA1", 1)
+    _add_event_rows(rows, "S0_B", 5.9, "STA1", 4)
+    _add_event_rows(rows, "S1_A", 6.2, "STA1", 1)
+    _add_event_rows(rows, "S1_B", 6.4, "STA1", 4)
+    _add_event_rows(rows, "S2_A", 6.8, "STA1", 1)
+    _add_event_rows(rows, "S2_B", 7.0, "STA1", 4)
+    # S3_A é único em STA_U3 (forçado ao treino pela cobertura de estações) e
+    # S3_MAX é máximo global único (forçado ao treino por v3) -> estrato >7.2 fica sem Evento no teste.
+    _add_event_rows(rows, "S3_A", 7.4, "STA_U3", 1)
+    _add_event_rows(rows, "S3_MAX", 8.2, "STA1", 4)
+
+    pga_path, psa_dir = build_v2_fixture(tmp_path / "infeasible_ext", pga_rows=rows)
+    with pytest.raises(ValueError, match=r"Split inviável.*5\.8.*8\.2.*S3_MAX"):
+        prepare_data(use_v2=True, pga_path=str(pga_path), psa_v2_dir=str(psa_dir))
+
+
+def test_format_preparation_summary_v3_and_run_split_false(tmp_path: Path):
+    """Slice 3 (v3): resumo textual exibe protocolo v3, política de extremos e faixas efetivas; seguro sem split."""
+    from data_preparation import format_preparation_summary
+
+    rows: list[dict[str, Any]] = []
+    _add_event_rows(rows, "S0_MIN", 5.5, "STA1", 1)
+    _add_event_rows(rows, "S0_B", 6.0, "STA1", 4)
+    _add_event_rows(rows, "S1_A", 6.2, "STA1", 1)
+    _add_event_rows(rows, "S1_B", 6.4, "STA1", 4)
+    _add_event_rows(rows, "S2_A", 6.8, "STA1", 1)
+    _add_event_rows(rows, "S2_B", 7.0, "STA1", 4)
+    _add_event_rows(rows, "S3_A", 7.4, "STA1", 4)
+    _add_event_rows(rows, "S3_MAX", 8.2, "STA1", 1)
+
+    pga_path, psa_dir = build_v2_fixture(tmp_path / "summary_v3", pga_rows=rows)
+    res_split = prepare_data(use_v2=True, pga_path=str(pga_path), psa_v2_dir=str(psa_dir))
+    summary = format_preparation_summary(res_split)
+    assert "known_stations_mw_stratified_v3 (v3.0)" in summary
+    assert "at_least_one_min_and_max_in_train" in summary
+    assert "5.5" in summary and "8.2" in summary
+    assert "6.0" in summary and "7.4" in summary
+
+    # População parcial com run_split=False: não exige estratos completos nem magnitude_envelope
+    rows_partial = [
+        _make_pga_row("EV1/STA1_01", "EV1", "STA1", "STA1_01", gcmt_mw=5.8),
+        _make_pga_row("EV2/STA1_01", "EV2", "STA1", "STA1_01", gcmt_mw=6.2),
+    ]
+    pga_part, psa_part = build_v2_fixture(tmp_path / "summary_nosplit", pga_rows=rows_partial)
+    res_no_split = prepare_data(
+        use_v2=True,
+        pga_path=str(pga_part),
+        psa_v2_dir=str(psa_part),
+        prep_config={"run_split": False},
+    )
+    summary_no_split = format_preparation_summary(res_no_split)
+    assert "Registros elegíveis: 2" in summary_no_split
+    assert "Protocolo de split" not in summary_no_split

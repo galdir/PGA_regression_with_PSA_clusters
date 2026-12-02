@@ -2160,6 +2160,16 @@ def format_preparation_summary(prepared: PreparedData) -> str:
         overlap = set(df_train_pre["seismic_id"]).intersection(set(df_test["seismic_id"]))
         lines.append(f"   -> Sobreposição de seismic_id entre Treino e Teste: {len(overlap)}")
 
+        envelope = split_info.get("magnitude_envelope")
+        if isinstance(envelope, dict):
+            lines.append(
+                f"   -> Envelope de {envelope.get('magnitude_column', config.ANALYSIS_MAGNITUDE_COLUMN)} "
+                f"({envelope.get('policy')}): "
+                f"Treino pré-LOF [{envelope.get('train_pre_lof_min_mw')}, "
+                f"{envelope.get('train_pre_lof_max_mw')}] | "
+                f"Teste [{envelope.get('test_min_mw')}, {envelope.get('test_max_mw')}]"
+            )
+
         obj_rational = split_info.get("objective_vector_rational") or []
         if obj_rational:
             lines.append("   -> Seis objetivos lexicográficos (pré-LOF):")

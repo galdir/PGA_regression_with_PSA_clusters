@@ -3,9 +3,11 @@
 Este módulo resolve a partição treino/teste sobre a população elegível pré-LOF,
 mantendo Eventos indivisíveis por ``seismic_id``, exigindo ao menos um Evento
 por Estrato de magnitude em cada partição, garantindo que toda estação presente
-no teste possua histórico no treino, minimizando seis critérios lexicográficos
-(primeiro Registros, depois Eventos) com certificação por granularidade inteira
-exata e desempatando deterministicamente com ``numpy.random.PCG64``.
+no teste possua histórico no treino e retendo ao menos um Evento no mínimo e um
+no máximo global de ``gcmt_mw`` no treino pré-LOF, minimizando seis critérios
+lexicográficos (primeiro Registros, depois Eventos) com certificação por
+granularidade inteira exata e desempatando deterministicamente com
+``numpy.random.PCG64``.
 """
 
 from __future__ import annotations
@@ -28,8 +30,9 @@ except ImportError:  # pragma: no cover - testado via monkeypatch quando indispo
     milp = None
 
 
-SPLIT_PROTOCOL_ID = "known_stations_mw_stratified_v2"
-SPLIT_PROTOCOL_VERSION = "2.0"
+SPLIT_PROTOCOL_ID = "known_stations_mw_stratified_v3"
+SPLIT_PROTOCOL_VERSION = "3.0"
+MAGNITUDE_ENVELOPE_POLICY = "at_least_one_min_and_max_in_train"
 
 MAX_SAFE_INT_SCALE = 2**50
 CERT_SAFETY_MARGIN = 1e-4
@@ -92,6 +95,12 @@ class _EventTopology:
     total_records: int
     stratum_record_totals: tuple[int, int, int, int]
     stratum_event_totals: tuple[int, int, int, int]
+    min_mw: float
+    max_mw: float
+    min_event_indices: list[int]
+    max_event_indices: list[int]
+    min_event_ids: list[str]
+    max_event_ids: list[str]
 
 
 @dataclass(frozen=True)
@@ -230,9 +239,16 @@ def _build_topology(
         [int(counts_series[ev]) for ev in event_ids], dtype=int
     )
     mw_series = df_ids.groupby("seismic_id", sort=True)["mw"].first()
+    event_mws = [float(mw_series[ev]) for ev in event_ids]
     event_strata = np.array(
-        [_assign_stratum_index(float(mw_series[ev])) for ev in event_ids], dtype=int
+        [_assign_stratum_index(event_mw) for event_mw in event_mws], dtype=int
     )
+    min_mw = float(min(event_mws))
+    max_mw = float(max(event_mws))
+    min_event_indices = [idx for idx, val in enumerate(event_mws) if val == min_mw]
+    max_event_indices = [idx for idx, val in enumerate(event_mws) if val == max_mw]
+    min_event_ids = [event_ids[idx] for idx in min_event_indices]
+    max_event_ids = [event_ids[idx] for idx in max_event_indices]
 
     station_keys = sorted(df_ids["station_key"].unique().tolist())
     station_groups = df_ids.groupby("station_key", sort=True)["seismic_id"].unique()
@@ -263,6 +279,12 @@ def _build_topology(
         total_records=int(len(df_ids)),
         stratum_record_totals=stratum_record_totals,
         stratum_event_totals=stratum_event_totals,
+        min_mw=min_mw,
+        max_mw=max_mw,
+        min_event_indices=min_event_indices,
+        max_event_indices=max_event_indices,
+        min_event_ids=min_event_ids,
+        max_event_ids=max_event_ids,
     )
 
 
@@ -330,6 +352,10 @@ def _verify_candidate_constraints(
         e_s = int(((topology.event_strata == s_idx) & (x_bin == 1)).sum())
         if e_s < 1 or e_s > topology.stratum_event_totals[s_idx] - 1:
             return False
+    if not any(int(x_bin[idx]) == 0 for idx in topology.min_event_indices):
+        return False
+    if not any(int(x_bin[idx]) == 0 for idx in topology.max_event_indices):
+        return False
     return True
 
 
@@ -414,6 +440,15 @@ def _build_milp_components(
         rows.append(row)
         lbs.append(1.0)
         ubs.append(float(topology.stratum_event_totals[s_idx] - 1))
+
+    # 2b. Cobertura de extremos da Magnitude da análise no treino pré-LOF
+    # Ao menos 1 Evento de E_min e ao menos 1 Evento de E_max devem permanecer no treino (x_e = 0).
+    for extreme_indices in (topology.min_event_indices, topology.max_event_indices):
+        row = np.zeros(n_vars, dtype=float)
+        row[extreme_indices] = 1.0
+        rows.append(row)
+        lbs.append(-np.inf)
+        ubs.append(float(len(extreme_indices) - 1))
 
     # 3. Desvios de Registros por estrato (unidade 1 / scale_r)
     rhs_r = (scale_r // target_ratio.denominator) * target_ratio.numerator
@@ -636,6 +671,7 @@ def _validate_invariants(
     train_df: pd.DataFrame,
     test_df: pd.DataFrame,
     *,
+    magnitude_envelope: dict[str, Any],
     exact_objectives: tuple[Fraction, ...],
     certified_optima: list[Fraction],
 ) -> dict[str, Any]:
@@ -649,14 +685,21 @@ def _validate_invariants(
     train_stations = set(train_df["station_key"].astype(str).str.strip())
     test_stations = set(test_df["station_key"].astype(str).str.strip())
 
-    train_strata = {
-        _assign_stratum_index(float(v))
-        for v in pd.to_numeric(train_df[config.ANALYSIS_MAGNITUDE_COLUMN])
-    }
-    test_strata = {
-        _assign_stratum_index(float(v))
-        for v in pd.to_numeric(test_df[config.ANALYSIS_MAGNITUDE_COLUMN])
-    }
+    train_mws = pd.to_numeric(
+        train_df[config.ANALYSIS_MAGNITUDE_COLUMN]
+    ).to_numpy(dtype=float)
+    test_mws = pd.to_numeric(
+        test_df[config.ANALYSIS_MAGNITUDE_COLUMN]
+    ).to_numpy(dtype=float)
+    train_strata = {_assign_stratum_index(float(v)) for v in train_mws}
+    test_strata = {_assign_stratum_index(float(v)) for v in test_mws}
+
+    test_mw_within_train_envelope = bool(
+        magnitude_envelope["train_pre_lof_min_mw"] <= magnitude_envelope["test_min_mw"]
+        and magnitude_envelope["test_max_mw"] <= magnitude_envelope["train_pre_lof_max_mw"]
+        and bool(set(magnitude_envelope["min_event_ids"]) & train_events)
+        and bool(set(magnitude_envelope["max_event_ids"]) & train_events)
+    )
 
     checks = {
         "events_disjoint": train_events.isdisjoint(test_events),
@@ -665,6 +708,7 @@ def _validate_invariants(
         "all_strata_represented_in_train": train_strata == {0, 1, 2, 3},
         "all_strata_represented_in_test": test_strata == {0, 1, 2, 3},
         "test_stations_subset_of_train": test_stations.issubset(train_stations),
+        "test_mw_within_train_envelope": test_mw_within_train_envelope,
         "objectives_verified_rational": list(exact_objectives) == certified_optima,
     }
     checks["all_passed"] = all(checks.values())
@@ -682,10 +726,11 @@ def split_events_known_stations(
     """Divide Eventos indivisíveis entre treino e teste com estratificação por Mw GCMT.
 
     Exige ao menos um Evento de cada um dos quatro Estratos de magnitude
-    (``<= 6,08``, ``(6,08, 6,5]``, ``(6,5, 7,2]``, ``> 7,2``) em cada partição e
-    garante que toda estação do teste possua histórico no treino. Minimiza seis
-    critérios lexicográficos de desvio absoluto em relação à fração alvo
-    racional ``q`` (primeiro Registros, depois Eventos) com certificação por
+    (``<= 6,08``, ``(6,08, 6,5]``, ``(6,5, 7,2]``, ``> 7,2``) em cada partição,
+    garante que toda estação do teste possua histórico no treino e retém ao menos
+    um Evento no mínimo e um no máximo global de ``gcmt_mw`` no treino pré-LOF.
+    Minimiza seis critérios lexicográficos de desvio absoluto em relação à fração
+    alvo racional ``q`` (primeiro Registros, depois Eventos) com certificação por
     granularidade inteira exata, e desempata ordenando ``seismic_id``
     lexicograficamente, permutando com ``numpy.random.PCG64(random_state)`` e
     preferindo sucessivamente treino quando os seis ótimos são preservados.
@@ -753,9 +798,13 @@ def split_events_known_stations(
         if solved is None:
             raise ValueError(
                 "Split inviável: nenhuma combinação de Eventos satisfaz "
-                "simultaneamente a cobertura de estações conhecidas no treino e "
+                "simultaneamente a cobertura de estações conhecidas no treino, "
                 "a representação mínima de 1 Evento por Estrato de magnitude em "
-                "cada partição."
+                "cada partição e a permanência de ao menos 1 Evento de mínimo "
+                f"({resolved_mag_col}={topology.min_mw}, eventos={topology.min_event_ids}) "
+                "e de máximo "
+                f"({resolved_mag_col}={topology.max_mw}, eventos={topology.max_event_ids}) "
+                "no treino pré-LOF."
             )
         _, exact_frac, evidence = solved
         certified_optima.append(exact_frac)
@@ -841,10 +890,28 @@ def split_events_known_stations(
         .reset_index(drop=True)
     )
 
+    magnitude_envelope = {
+        "policy": MAGNITUDE_ENVELOPE_POLICY,
+        "magnitude_column": resolved_mag_col,
+        "eligible_min_mw": float(topology.min_mw),
+        "eligible_max_mw": float(topology.max_mw),
+        "min_event_ids": list(topology.min_event_ids),
+        "max_event_ids": list(topology.max_event_ids),
+        "train_pre_lof_min_mw": float(
+            pd.to_numeric(train_pre_lof_df[resolved_mag_col]).min()
+        ),
+        "train_pre_lof_max_mw": float(
+            pd.to_numeric(train_pre_lof_df[resolved_mag_col]).max()
+        ),
+        "test_min_mw": float(pd.to_numeric(test_df[resolved_mag_col]).min()),
+        "test_max_mw": float(pd.to_numeric(test_df[resolved_mag_col]).max()),
+    }
+
     invariants = _validate_invariants(
         eligible_df,
         train_pre_lof_df,
         test_df,
+        magnitude_envelope=magnitude_envelope,
         exact_objectives=exact_final_objectives,
         certified_optima=certified_optima,
     )
@@ -923,6 +990,7 @@ def split_events_known_stations(
         "protocol_id": SPLIT_PROTOCOL_ID,
         "protocol_version": SPLIT_PROTOCOL_VERSION,
         "strata_definitions": [dict(spec) for spec in MAGNITUDE_STRATA],
+        "magnitude_envelope": magnitude_envelope,
         "criteria_hierarchy": list(CRITERIA_HIERARCHY),
         "tie_breaker_policy": {
             "order": "sorted_seismic_id_permuted_pcg64",
