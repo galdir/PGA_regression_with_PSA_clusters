@@ -17,16 +17,6 @@ RANDOM_STATE = 42
 RESULTS_DIR = './paper_1_results_revised/'
 TRAINED_PIPELINES_DIR = './paper_1_results_revised/trained_pipelines/'
 
-# Features Numéricas para Modelagem (Exclui o Target, substitui ângulo bruto pelo log)
-MODEL_NUM_FEATURES = [
-    'magnitude', 'calculated_epicentral_distance', 'depth', 
-    'log_incidence_angle', 'calculated_hypocentral_distance', 
-    'source_off_shore'
-]
-
-# Features usadas na detecção de Outliers (Inclui o Target e as mesmas features do modelo)
-OUTLIER_FEATURES = MODEL_NUM_FEATURES + ['peak_ground_acceleration']
-
 # Features Numéricas para Modelagem no contrato v2 (usa gcmt_mw como magnitude da análise)
 V2_MODEL_NUM_FEATURES = [
     ANALYSIS_MAGNITUDE_COLUMN,

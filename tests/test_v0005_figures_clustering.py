@@ -490,3 +490,59 @@ def test_figures_seam3_requires_compatible_model_binding_and_rejects_legacy(
         )
 
 
+def test_plot_eda_figures_uses_log_hypocentral_distance_and_log_depth_without_epicentral_columns(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Figura 2 exibe log_hypocentral_distance e log_depth mesmo sem colunas epicentrais/ângulo."""
+    import matplotlib.pyplot as plt
+
+    from data_preparation import prepare_data
+    import generate_figures as gf
+
+    pga_path, psa_dir, cfg = _make_figures_fixture(tmp_path / "pub")
+    df_pga = pd.read_csv(pga_path).drop(
+        columns=["calculated_epicentral_distance", "calculated_incidence_angle"],
+        errors="ignore",
+    )
+    df_pga["calculated_azimuth"] = 120.0
+    df_pga.to_csv(pga_path, index=False)
+
+    prepared = prepare_data(
+        cluster_col="all",
+        pga_path=pga_path,
+        psa_v2_dir=psa_dir,
+        random_state=42,
+        prep_config=cfg,
+    )
+    assert "calculated_epicentral_distance" not in prepared.eligible_df.columns
+    assert "calculated_incidence_angle" not in prepared.eligible_df.columns
+
+    captured_xlabels: dict[str, list[str]] = {}
+    orig_savefig = plt.savefig
+
+    def spy_savefig(fname, *args, **kwargs):
+        name = Path(fname).name
+        if name == "fig_02_histogramas_atributos.png":
+            fig = plt.gcf()
+            captured_xlabels[name] = [ax.get_xlabel() for ax in fig.get_axes()]
+        return orig_savefig(fname, *args, **kwargs)
+
+    monkeypatch.setattr(plt, "savefig", spy_savefig)
+
+    figures_dir = tmp_path / "figures"
+    gf.plot_eda_figures(
+        prepared.eligible_df,
+        _StubWorldGDF(),
+        figures_dir=figures_dir,
+    )
+
+    assert (figures_dir / "fig_01_mapa_conjunto_dados.png").is_file()
+    assert (figures_dir / "fig_02_histogramas_atributos.png").is_file()
+    labels = captured_xlabels["fig_02_histogramas_atributos.png"]
+    assert "Log Hypocentral Distance" in labels
+    assert "Log Depth" in labels
+    assert "Epicentral Distance (km)" not in labels
+    assert "Calculated Incidence Angle (°)" not in labels
+
+

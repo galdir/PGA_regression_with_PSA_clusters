@@ -56,13 +56,34 @@ def _stratum_deviations(
 
 
 def test_legacy_psa_csvs_and_config_removed():
-    """Os dois CSVs PSA legados e a referência RAW_EARTHQUAKES_PSA_PATH foram removidos."""
+    """Os dois CSVs PSA legados e todo o caminho use_v2=False foram removidos."""
+    import data_preparation
+    import preprocessing
+
     assert not (REPO_ROOT / "earthquakes_psa.csv").exists()
     assert not (REPO_ROOT / "earthquakes_psa_earthquakeid.csv").exists()
     assert not hasattr(config, "RAW_EARTHQUAKES_PSA_PATH")
+    assert not hasattr(config, "MODEL_NUM_FEATURES")
+    assert not hasattr(config, "OUTLIER_FEATURES")
 
-    with pytest.raises(ValueError, match="removidos"):
+    assert not (REPO_ROOT / "data_loader.py").exists()
+    assert not (REPO_ROOT / "clustering.py").exists()
+    assert not (
+        REPO_ROOT / "peak_ground_acceleration_regression_with_psa_clusters_pre_split.py"
+    ).exists()
+    assert not (REPO_ROOT / "tests" / "test_data_preparation.py").exists()
+
+    assert not hasattr(data_preparation, "prepare_legacy_data")
+    assert not hasattr(data_preparation, "LEGACY_CLUSTER_MAPPING")
+    assert not hasattr(preprocessing, "create_features")
+    assert not hasattr(preprocessing, "split_train_test_by_earthquake")
+    assert hasattr(preprocessing, "remove_outliers")
+
+    with pytest.raises(ValueError, match="PSA v2"):
         prepare_data(use_v2=False)
+
+    with pytest.raises(ValueError, match="PSA v2"):
+        prepare_data(psa_path="legacy_psa.csv")
 
 
 def test_v0005_snapshot_integrated_preparation_counts_split_profiles_and_hashes(
@@ -375,16 +396,17 @@ def test_maintained_consumers_prepare_v0005_without_legacy_csvs(
     assert "prepare_data" in nb_code and "use_v2=True" in nb_code
 
 
-def test_historical_monolith_and_docs_aligned():
-    """Monólito está marcado como histórico e docs compartilham o contrato v3 vigente."""
-    monolith = (
+def test_maintained_docs_aligned_and_legacy_monolith_removed():
+    """Monólito histórico foi removido e docs mantidos compartilham o contrato v4 / log(PGA)."""
+    import re
+
+    assert not (
         REPO_ROOT / "peak_ground_acceleration_regression_with_psa_clusters_pre_split.py"
-    ).read_text(encoding="utf-8")
-    assert "HISTÓRICO" in monolith
-    assert "não prometem reprodução" in " ".join(monolith.split())
+    ).exists()
 
     readme_doc = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     prep_doc = (REPO_ROOT / "data_preparation.py").read_text(encoding="utf-8")
+    main_doc = (REPO_ROOT / "main.py").read_text(encoding="utf-8")
     arch_doc = (REPO_ROOT / "especificacao_arquitetura_pipeline.md").read_text(
         encoding="utf-8"
     )
@@ -392,9 +414,6 @@ def test_historical_monolith_and_docs_aligned():
     fig_doc = (REPO_ROOT / "especificacao_gerador_figuras.md").read_text(
         encoding="utf-8"
     )
-    adr_doc = (
-        REPO_ROOT / "docs" / "adr" / "0004-avaliar-distribuicao-representativa-de-magnitude.md"
-    ).read_text(encoding="utf-8")
     notebook_text = (REPO_ROOT / "main.ipynb").read_text(encoding="utf-8")
 
     for doc in (arch_doc, model_doc, fig_doc):
@@ -402,12 +421,25 @@ def test_historical_monolith_and_docs_aligned():
         assert "gcmt_mw" in doc
         assert "seismic_id" in doc
 
-    for doc in (readme_doc, prep_doc, arch_doc, model_doc, adr_doc, notebook_text):
+    for doc in (readme_doc, prep_doc, arch_doc, model_doc, notebook_text):
         assert "known_stations_mw_stratified_v3" in doc
 
-    for doc in (readme_doc, prep_doc, arch_doc, adr_doc, notebook_text):
-        assert "psa_v2_experiment_context_v3" in doc
-        assert "psa_v2_model_binding_v3" in doc
+    for doc in (readme_doc, prep_doc, arch_doc, main_doc, notebook_text):
+        assert "psa_v2_experiment_context_v4" in doc
+        assert "psa_v2_model_binding_v4" in doc
+
+    for doc in (readme_doc, prep_doc, arch_doc, model_doc, fig_doc):
+        assert "log_hypocentral_distance" in doc
+        assert "log_depth" in doc
+        assert "peak_ground_acceleration_regression_with_psa_clusters_pre_split" not in doc
+        assert not re.search(r"(?<!V2_)MODEL_NUM_FEATURES", doc)
+        assert not re.search(r"(?<!V2_)OUTLIER_FEATURES", doc)
+        assert "log_incidence_angle" not in doc
+
+    for doc in (readme_doc, model_doc, main_doc):
+        assert "test_log_rmse" in doc
+        assert "log_r2" in doc
+        assert "neg_log_rmse" in doc
 
 
 def test_existing_v2_scientific_results_preserved_readonly_and_rejected():

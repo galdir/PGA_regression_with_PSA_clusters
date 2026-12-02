@@ -426,3 +426,80 @@ def test_get_tuned_params_rejects_existing_legacy_tuning_files_readonly():
         if json_path.is_file():
             with pytest.raises(ValueError, match="tuning|neg_log_rmse|reexec"):
                 main_module._get_tuned_params(model_key, results_dir)
+
+
+def test_main_error_analysis_uses_hypocentral_distance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """main.run_training_pipeline invoca error_analysis_xgb_dist.png com calculated_hypocentral_distance."""
+    from sklearn.dummy import DummyRegressor
+    import config
+    from data_preparation import prepare_data
+    import main as main_module
+    from modeling import get_preprocessor
+    import visualization
+
+    pga_path, psa_dir, cfg = _make_training_fixture(tmp_path)
+    prepared = prepare_data(
+        cluster_col="all",
+        pga_path=pga_path,
+        psa_v2_dir=psa_dir,
+        random_state=42,
+        prep_config=cfg,
+    )
+    cluster_col = config.CLUSTER_COLUMNS[0]
+    pipe_base = Pipeline(
+        [
+            ("preprocessor", get_preprocessor(num_attributes=config.V2_MODEL_NUM_FEATURES)),
+            ("model", DummyRegressor(strategy="mean")),
+        ]
+    ).fit(prepared.train_df, prepared.train_df["peak_ground_acceleration"])
+    pipe_cluster = Pipeline(
+        [
+            (
+                "preprocessor",
+                get_preprocessor(
+                    num_attributes=config.V2_MODEL_NUM_FEATURES,
+                    cat_attributes=[cluster_col],
+                ),
+            ),
+            ("model", DummyRegressor(strategy="mean")),
+        ]
+    ).fit(prepared.train_df, prepared.train_df["peak_ground_acceleration"])
+
+    captured_error_calls: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        main_module,
+        "load_pipelines",
+        lambda *a, **kw: {
+            "XGBoost": pipe_base,
+            f"XGBoost with PSA {cluster_col}": pipe_cluster,
+        },
+    )
+    monkeypatch.setattr(visualization, "plot_regression_scatter", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        visualization,
+        "plot_error_analysis",
+        lambda df_test, pred_base, pred_cluster, col, label, output_path=None: captured_error_calls.append(
+            (col, label, Path(output_path).name if output_path else "")
+        ),
+    )
+
+    main_module.run_training_pipeline(
+        pga_path=pga_path,
+        psa_v2_dir=psa_dir,
+        prep_config=cfg,
+        results_dir=tmp_path / "results",
+        trained_pipelines_dir=tmp_path / "pipelines",
+        context_dir=tmp_path / "context",
+        cluster_cols=[cluster_col],
+        load_existing=True,
+        generate_plots=True,
+    )
+
+    assert (
+        "calculated_hypocentral_distance",
+        "Distância Hipocentral (km)",
+        "error_analysis_xgb_dist.png",
+    ) in captured_error_calls

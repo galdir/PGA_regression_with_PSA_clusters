@@ -25,7 +25,7 @@ O script deverá conter funções modulares para gerar exatamente as seguintes v
   * **Descrição:** Localização das estações sísmicas (círculos pretos) e dos epicentros dos terremotos (estrelas) no mapa do México.
   * **Detalhes:** A cor e o tamanho das estrelas devem indicar a magnitude dos terremotos.
 * **Figura 2: Histogramas de Atributos**
-  * **Descrição:** Matriz de subplots (ex: 4x3) com histogramas dos principais atributos do conjunto de dados.
+  * **Descrição:** Matriz de subplots (ex: 4x3) com histogramas dos principais atributos do conjunto de dados, incluindo `log_hypocentral_distance` ("Log Hypocentral Distance") e `log_depth` ("Log Depth") no lugar de distância epicentral e ângulo de incidência.
   * **Detalhes:** Deve incluir uma linha contínua indicando a estimativa de densidade do kernel (`kde=True`).
 * **Figura 3: Estudo de Caso de Evento Específico**
   * **Descrição:** Mapa com foco no terremoto de 12 (ou 19) de setembro de 2017.

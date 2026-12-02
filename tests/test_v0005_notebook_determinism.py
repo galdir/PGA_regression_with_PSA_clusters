@@ -197,6 +197,9 @@ def test_notebook_seam2_has_no_legacy_preparation_or_stale_outputs():
     # Identificação clara de saídas históricas e limites metodológicos
     assert "históric" in all_markdown.lower()
     assert "v0005" in all_markdown
+    assert "psa_v2_experiment_context_v4" in all_markdown
+    assert "psa_v2_model_binding_v4" in all_markdown
+    assert "log(pga)" in all_markdown.lower()
 
     # Sem preparação legada duplicada ou referências antigas
     forbidden = [
@@ -212,6 +215,8 @@ def test_notebook_seam2_has_no_legacy_preparation_or_stale_outputs():
         "NUM_ATTRIBUTES",
         "earthquake_id",
         "station_earthquakeid",
+        "calculated_epicentral_distance",
+        "calculated_incidence_angle",
     ]
     for token in forbidden + ["test_event_count"]:
         assert token not in all_code, f"Token legado encontrado em main.ipynb: {token}"
@@ -231,6 +236,12 @@ def test_notebook_seam2_has_no_legacy_preparation_or_stale_outputs():
         "save_pipelines",
         "experiment_context=",
         "GroupShuffleSplit",
+        "calculated_hypocentral_distance",
+        "Distância Hipocentral (km)",
+        "Test Log RMSE",
+        "Log R2",
+        "_get_tuned_params",
+        "compute_regression_metrics",
     ]
     for token in required:
         assert token in all_code, f"Token v0005 ausente em main.ipynb: {token}"
@@ -322,3 +333,30 @@ def test_notebook_seam2_executes_preparation_and_context_with_surrogate_training
         require_binding=True,
     )
     assert "Surrogate with PSA clusters_spectral_coefs" in reloaded
+
+    # Validação de get_tuned_params do notebook (rejeita JSON legado e aceita neg_log_rmse)
+    results_dir.mkdir(parents=True, exist_ok=True)
+    tuning_cell = next(src for src in code_cells if "def get_tuned_params(" in src)
+    monkeypatch_ns = dict(namespace)
+    # Executa apenas a definição de get_tuned_params e train_evaluate_dnn (sem rodar tuning real)
+    exec(compile(tuning_cell.split("rf_params =")[0], "main.ipynb", "exec"), monkeypatch_ns)
+    get_tuned_params_nb = monkeypatch_ns["get_tuned_params"]
+
+    (results_dir / "tuning_results_rf.json").write_text(
+        json.dumps({"best_score_neg_rmse": -48.7, "best_params": {"n_estimators": 100}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="neg_log_rmse|tuning|reexec"):
+        get_tuned_params_nb("rf")
+
+    (results_dir / "tuning_results_rf.json").write_text(
+        json.dumps(
+            {
+                "objective_metric": "neg_log_rmse",
+                "best_score_neg_log_rmse": -0.42,
+                "best_params": {"n_estimators": 100},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert get_tuned_params_nb("rf") == {"n_estimators": 100}

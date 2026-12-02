@@ -10,16 +10,18 @@ Pré-requisitos e entradas
 -------------------------
 - Dependências do ambiente instaladas (``pandas``, ``numpy``, ``scikit-learn``,
   ``scipy`` com solver MILP HiGHS em ``scipy.optimize.milp``).
-- **Caminho PSA v2 / v0005 (padrão único)**: ativado por padrão
-  (``use_v2=True``) ou explicitamente por ``psa_v2_dir`` / ``prep_config``.
-  Lê o Catálogo PGA (padrão: ``config.RAW_EARTHQUAKES_PGA_PATH``) e o diretório
-  da publicação PSA v2 (padrão explícito: ``config.DEFAULT_PSA_V2_DIR``, isto é,
+- **Caminho PSA v2 / v0005 (contrato único)**: executado exclusivamente
+  (``use_v2=True`` por padrão; ``use_v2=False`` e ``psa_path`` foram removidos
+  e levantam ``ValueError``). Lê o Catálogo PGA (padrão:
+  ``config.RAW_EARTHQUAKES_PGA_PATH``) e o diretório da publicação PSA v2
+  (padrão explícito: ``config.DEFAULT_PSA_V2_DIR``, isto é,
   ``publicacoes_psa/v0005``), sem busca automática pela versão mais recente nem
-  fallback para CSVs legados (``earthquakes_psa.csv`` e
-  ``earthquakes_psa_earthquakeid.csv`` foram removidos). Exige os seis
-  artefatos PSA v2 e confere hashes, esquema, tríades ``V``/``H1``/``H2``,
-  máscara esparsa, vínculo por ``record_id`` e coerência de ``gcmt_mw`` por
-  ``seismic_id``.
+  fallback para CSVs legados. Exige os seis artefatos PSA v2, as cinco features
+  GMPE (``gcmt_mw``, ``log_hypocentral_distance``,
+  ``calculated_hypocentral_distance``, ``log_depth`` e ``source_off_shore``)
+  com positividade de ``depth`` e ``calculated_hypocentral_distance``, e
+  confere hashes, esquema, tríades ``V``/``H1``/``H2``, máscara esparsa,
+  vínculo por ``record_id`` e coerência de ``gcmt_mw`` por ``seismic_id``.
 - Os arquivos de entrada são apenas lidos e permanecem intactos.
 
 Exemplos mínimos
@@ -134,28 +136,31 @@ Política de contrato, limites e falhas
   ausência de comprovação do ótimo global levantam ``RuntimeError``.
 - **Persistência, rastreabilidade e vínculo de modelos**:
   ``save_experiment_context`` grava ``experiment_context.json`` (esquema
-  ``psa_v2_experiment_context_v3``, ``context_hash``, publicação, ``gcmt_mw``,
-  hashes dos 7 insumos, configuração sem ``test_event_count``, grade, política de
-  histórico, split pré/pós-LOF com protocolo ``known_stations_mw_stratified_v3``
-  e versão ``3.0``, ``magnitude_envelope``, ``invariants`` com
+  ``psa_v2_experiment_context_v4``, ``context_hash``, publicação, ``gcmt_mw``,
+  ``model_num_features``, ``outlier_features``, hashes dos 7 insumos,
+  configuração sem ``test_event_count``, grade, política de histórico, split
+  pré/pós-LOF com protocolo ``known_stations_mw_stratified_v3`` e versão
+  ``3.0``, ``magnitude_envelope``, ``invariants`` com
   ``test_mw_within_train_envelope``, estratos com limites e fechamento, alvo
   racional normalizado, semente, hierarquia, política de desempate, controles
   numéricos, seis objetivos, evidências de certificação e metadados por
   representação com ``K`` e semente), ``support_counts.csv`` e
   ``profile_<representacao>.csv``. ``load_experiment_context`` verifica
   integridade por ``context_hash`` e rejeita contextos anteriores
-  (``psa_v2_experiment_context_v1`` e ``psa_v2_experiment_context_v2``),
-  ``test_event_count`` ou metadados adulterados (inclusive quando
-  ``context_hash`` é recalculado) com ``ValueError``, sem migração silenciosa.
-  ``trace_contributing_records`` valida os hashes do ``PsaV2Bundle`` e rastreia
-  ``record_id`` contribuintes apenas do treino pré-LOF.
+  (``psa_v2_experiment_context_v1``, ``psa_v2_experiment_context_v2`` e
+  ``psa_v2_experiment_context_v3``), ``test_event_count`` ou metadados
+  adulterados (inclusive ``model_num_features`` / ``outlier_features`` mesmo
+  quando ``context_hash`` é recalculado) com ``ValueError``, sem migração
+  silenciosa. ``trace_contributing_records`` valida os hashes do ``PsaV2Bundle``
+  e rastreia ``record_id`` contribuintes apenas do treino pré-LOF.
   ``assign_clusters_from_context`` atribui rótulos a estações conhecidas sem
   exigir PSA e falha com ``ValueError`` para estação desconhecida.
   ``save_pipelines`` / ``load_pipelines`` (``evaluation.py``) vinculam modelos via
-  ``.meta.json`` (esquema ``psa_v2_model_binding_v3`` com identidade,
-  parâmetros do protocolo de split, ``magnitude_envelope_policy`` e
-  ``train_pre_lof_mw_range``) e rejeitam artefatos de protocolos anteriores
-  (``psa_v2_model_binding_v1`` e ``psa_v2_model_binding_v2``), vínculos
+  ``.meta.json`` (esquema ``psa_v2_model_binding_v4`` com identidade,
+  ``model_num_features``, parâmetros do protocolo de split,
+  ``magnitude_envelope_policy`` e ``train_pre_lof_mw_range``) e rejeitam
+  artefatos de protocolos anteriores (``psa_v2_model_binding_v1``,
+  ``psa_v2_model_binding_v2`` e ``psa_v2_model_binding_v3``), vínculos
   incompatíveis ou produtos históricos sem vínculo (como os artefatos legados
   em ``paper_1_results_revised/``) com orientação explícita.
 """
@@ -163,23 +168,8 @@ Política de contrato, limites e falhas
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, overload
+from typing import Any
 
-import pandas as pd
-
-import config
-from clustering import (
-    add_clusters,
-    calculate_psa_means,
-    generate_clusters,
-    split_psa_columns,
-)
-from data_loader import get_common_records, load_pga_data, load_psa_data
-from preprocessing import (
-    create_features,
-    remove_outliers,
-    split_train_test_by_earthquake,
-)
 from psa_v2 import (
     ExperimentContext,
     PreparedData,
@@ -195,129 +185,6 @@ from psa_v2 import (
     validate_model_binding,
 )
 
-LEGACY_CLUSTER_MAPPING: dict[str, str] = {
-    "clusters_spectral_coefs": "spectral_coefs",
-    "clusters_spectral_means": "spectral_means",
-    "clusters_spectral_horiz_means": "spectral_horiz_means",
-    "clusters_spectral_vert_means": "spectral_vert_means",
-}
-
-
-def prepare_legacy_data(
-    cluster_col: str | None = None,
-    *,
-    pga_path: str | None = None,
-    psa_path: str | None = None,
-    random_state: int | None = None,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Adaptador histórico mantido apenas para fixtures legadas explícitas.
-
-    Carrega o catálogo PGA e uma matriz PSA wide legada informada via
-    ``psa_path``, aplica engenharia de atributos, divide por ``earthquake_id``,
-    remove outliers no treino com LOF e, quando ``cluster_col`` é informado
-    (e diferente de ``'none'``), calcula os perfis espectrais e atribui clusters
-    KMeans.
-
-    Nenhum consumidor mantido utiliza este adaptador. Levanta ``ValueError``
-    quando ``psa_path`` não é informado, pois os CSVs PSA legados foram
-    removidos.
-    """
-    resolved_pga_path = pga_path or config.RAW_EARTHQUAKES_PGA_PATH
-    if psa_path is None:
-        raise ValueError(
-            "Os CSVs PSA legados (earthquakes_psa.csv e "
-            "earthquakes_psa_earthquakeid.csv) foram removidos; "
-            "utilize o contrato PSA v2 (padrão: publicacoes_psa/v0005)."
-        )
-    resolved_psa_path = psa_path
-    resolved_random_state = (
-        config.RANDOM_STATE if random_state is None else random_state
-    )
-
-    print("Carregando e preparando os dados...")
-    df_pga = load_pga_data(resolved_pga_path)
-    df_psa = load_psa_data(resolved_psa_path)
-
-    df_pga_common = get_common_records(df_pga, df_psa)
-    df_pga_common = create_features(df_pga_common)
-
-    df_train, df_test = split_train_test_by_earthquake(
-        df_pga_common,
-        test_size=0.2,
-        random_state=resolved_random_state,
-    )
-
-    df_train_clean = remove_outliers(
-        df_train,
-        features=config.OUTLIER_FEATURES,
-        n_neighbors=200,
-    )
-
-    if cluster_col and cluster_col != "none":
-        print(f"Processando e adicionando a feature de cluster: {cluster_col}...")
-        train_ids = df_train["earthquake_id"].unique()
-        test_ids = df_test["earthquake_id"].unique()
-
-        df_psa_train, df_psa_test = split_psa_columns(df_psa, train_ids, test_ids)
-
-        train_means = calculate_psa_means(df_psa_train)
-        test_means = calculate_psa_means(df_psa_test)
-
-        mean_key = LEGACY_CLUSTER_MAPPING[cluster_col]
-        k_val = config.OPTIMAL_K_VALUES.get(mean_key, 4)
-
-        clusters_dict = generate_clusters(
-            train_means[mean_key],
-            test_means[mean_key],
-            k=k_val,
-            random_state=resolved_random_state,
-        )
-        df_train_clean, lost_train = add_clusters(
-            df_train_clean, clusters_dict, cluster_col
-        )
-        df_test, lost_test = add_clusters(df_test, clusters_dict, cluster_col)
-
-        if lost_train or lost_test:
-            print(
-                f"Aviso: {len(lost_train)} estações órfãs (sem cluster) no treino "
-                f"e {len(lost_test)} no teste para {cluster_col}."
-            )
-            if lost_train:
-                print(f"  - Órfãs no Treino (serão removidas): {lost_train}")
-            if lost_test:
-                print(f"  - Órfãs no Teste: {lost_test}")
-
-        if lost_train:
-            df_train_clean = df_train_clean.dropna(subset=[cluster_col])
-
-    return df_train_clean, df_test
-
-
-@overload
-def prepare_data(
-    cluster_col: str | None = None,
-    *,
-    pga_path: str | Path | None = None,
-    psa_path: str | Path,
-    random_state: int | None = None,
-    use_v2: bool | None = False,
-    psa_v2_dir: None = None,
-    prep_config: None = None,
-) -> tuple[pd.DataFrame, pd.DataFrame]: ...
-
-
-@overload
-def prepare_data(
-    cluster_col: str | None = None,
-    *,
-    pga_path: str | Path | None = None,
-    psa_path: None = None,
-    random_state: int | None = None,
-    use_v2: bool | None = True,
-    psa_v2_dir: str | Path | None = None,
-    prep_config: dict[str, Any] | None = None,
-) -> PreparedData: ...
-
 
 def prepare_data(
     cluster_col: str | None = None,
@@ -325,44 +192,35 @@ def prepare_data(
     pga_path: str | Path | None = None,
     psa_path: str | Path | None = None,
     random_state: int | None = None,
-    use_v2: bool | None = None,
+    use_v2: bool | None = True,
     psa_v2_dir: str | Path | None = None,
     prep_config: dict[str, Any] | None = None,
-) -> tuple[pd.DataFrame, pd.DataFrame] | PreparedData:
+) -> PreparedData:
     """Prepara os dados através da interface pública compartilhada.
 
-    Executa por padrão o contrato PSA v2 (selecionando ``publicacoes_psa/v0005``
-    explicitamente via ``config.DEFAULT_PSA_V2_DIR``, sem busca pela versão mais
-    recente nem fallback legado) e retorna ``PreparedData`` com a amostra
-    elegível, split por ``seismic_id`` em estações conhecidas, histórico
-    pré-LOF, perfis espectrais e mapas ``station_key -> cluster_id``.
+    Executa exclusivamente o contrato PSA v2 (selecionando
+    ``publicacoes_psa/v0005`` explicitamente via ``config.DEFAULT_PSA_V2_DIR``,
+    sem busca pela versão mais recente nem fallback legado) e retorna
+    ``PreparedData`` com a amostra elegível, split por ``seismic_id`` em
+    estações conhecidas, histórico pré-LOF, perfis espectrais e mapas
+    ``station_key -> cluster_id``.
 
-    Quando ``psa_path`` é fornecido explicitamente sem ``use_v2=True``, delega
-    para ``prepare_legacy_data`` retornando ``(df_train_clean, df_test)``.
-    Levanta ``ValueError`` se ``psa_path`` for combinado com ``use_v2=True`` ou
-    se ``use_v2=False`` for informado sem ``psa_path``.
+    Levanta ``ValueError`` se ``use_v2=False`` ou se ``psa_path`` for informado.
     """
-    resolved_use_v2 = (
-        use_v2
-        if use_v2 is not None
-        else (psa_path is None or psa_v2_dir is not None or prep_config is not None)
-    )
-    if resolved_use_v2:
-        if psa_path is not None:
-            raise ValueError(
-                "Não informe 'psa_path' legado junto com o contrato PSA v2."
-            )
-        return prepare_v2_population(
-            pga_path=pga_path,
-            psa_v2_dir=psa_v2_dir,
-            random_state=random_state,
-            prep_config=prep_config,
-            cluster_col=cluster_col,
+    if use_v2 is False:
+        raise ValueError(
+            "O caminho legado use_v2=False foi removido; utilize exclusivamente "
+            "o contrato PSA v2 (padrão: publicacoes_psa/v0005)."
         )
-
-    return prepare_legacy_data(
-        cluster_col=cluster_col,
-        pga_path=str(pga_path) if pga_path is not None else None,
-        psa_path=str(psa_path) if psa_path is not None else None,
+    if psa_path is not None:
+        raise ValueError(
+            "O parâmetro legado 'psa_path' foi removido; utilize exclusivamente "
+            "o contrato PSA v2 (padrão: publicacoes_psa/v0005)."
+        )
+    return prepare_v2_population(
+        pga_path=pga_path,
+        psa_v2_dir=psa_v2_dir,
         random_state=random_state,
+        prep_config=prep_config,
+        cluster_col=cluster_col,
     )

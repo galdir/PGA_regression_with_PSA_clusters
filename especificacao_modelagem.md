@@ -8,10 +8,9 @@
 ### 1.1. Features Utilizadas (Input)
 **Numéricas (Base — `config.V2_MODEL_NUM_FEATURES`):**
 * `gcmt_mw` (`config.ANALYSIS_MAGNITUDE_COLUMN`, preservando `magnitude` e `magnitude_type` originais como metadados)
-* `calculated_epicentral_distance`
-* `depth`
-* `log_incidence_angle`
+* `log_hypocentral_distance` (`np.log(calculated_hypocentral_distance)`)
 * `calculated_hypocentral_distance`
+* `log_depth` (`np.log(depth)`)
 * `source_off_shore`
 
 **Categóricas (Features de Estudo / Cluster PSA):**
@@ -38,21 +37,24 @@
 O ajuste de hiperparâmetros foi implementado de forma a proteger contra vazamento de dados, respeitando o agrupamento temporal/espacial dos terremotos.
 
 ### 4.1. Estratégia de Validação
-* **XGBoost e Random Forest**: Optuna aliado a `GroupKFold(n_splits=5)`. O `groups` é definido pela coluna `seismic_id`.
-* **Deep Neural Network**: *Keras Tuner* (`Hyperband`) utilizando validação fixa (*Holdout*) a partir de um split limpo através de `GroupShuffleSplit` sobre `seismic_id`.
-* **Métrica Objetivo**: Maximização do RMSE negativo (Scikit-Learn/Optuna) ou minimização do `val_root_mean_squared_error` (Keras Tuner).
+* **Random Forest, XGBoost e Deep Neural Network**: Optuna aliado a `GroupKFold(n_splits=5)`. O `groups` é definido pela coluna `seismic_id`.
+* **Métrica Objetivo**: Maximização de `neg_log_rmse` (`objective_metric="neg_log_rmse"`, `best_score_neg_log_rmse`) — isto é, `neg_root_mean_squared_error` diretamente em `log(PGA)` (`np.log`) — para Random Forest, XGBoost e DNN no Optuna (rejeitando JSONs legados sem `objective_metric="neg_log_rmse"`).
 * **Nota metodológica**: A migração para `v0005` e o protocolo `known_stations_mw_stratified_v3` (versão `3.0`; consulte `data_preparation.py` e o ADR 0004) estruturam o split externo único em estações conhecidas com cobertura dos extremos globais de `gcmt_mw` no treino pré-LOF (escopo de interpolação em magnitude: não avalia extrapolação fora dessa faixa nem estabilidade entre múltiplos splits) e o cálculo dos clusters exclusivamente no treino pré-LOF; o reajuste interno por fold e o pré-processamento interno da DNN permanecem escopo separado.
 
 ### 4.2. Detalhes de Busca e *Early Stopping*
+* **Random Forest**: Ajusta `RandomForestRegressor` diretamente sobre `np.log(y_train)` dentro do `GroupKFold(n_splits=5)` do Optuna, mantendo `TransformedTargetRegressor` em `build_random_forest`.
 * **XGBoost**:
   * Utiliza Pruning (`MedianPruner`) no Optuna para interromper *trials* ruins baseando-se no desempenho em cada dobra (*fold*).
-  * Avaliação do RMSE é feita no espaço original da variável, revertendo a escala logarítmica com `np.exp` no momento do cálculo do erro do Optuna.
+  * Avaliação do RMSE no Optuna é feita diretamente no espaço `log(PGA)` (sem inverter com `np.exp`).
 * **DNN**:
-  * Callbacks: `EarlyStopping` monitorando o RMSE de validação com paciência de 10 épocas, restaurando os melhores pesos.
+  * Callbacks: `EarlyStopping` monitorando o `val_rmse` em `log(PGA)` com paciência de 10 épocas, restaurando os melhores pesos.
+  * Avaliação do RMSE no Optuna é feita diretamente no espaço `log(PGA)` (sem inverter com `np.exp`).
   * Otimizadores testados: Adam, AdamW, Nesterov, SGD.
 
 ## 5. Avaliação do Modelo (Evaluation)
-Métricas acompanhadas para o conjunto de testes:
-* **RMSE (Root Mean Squared Error)** (Principal métrica de ranqueamento da tabela de resultados).
-* **R² (Coeficiente de Determinação)**.
-* **Intervalo de Confiança (95%)**: Calculado estatisticamente (SciPy) usando a variância dos erros quadráticos das predições do conjunto de teste contra os valores reais.
+Métricas acompanhadas para o conjunto de testes (exigindo valores finitos e estritamente positivos antes de `np.log`):
+* **RMSE (`test_rmse`)** (Principal métrica de ranqueamento da tabela de resultados).
+* **R² (`r2`)** (Coeficiente de Determinação na escala linear).
+* **Intervalo de Confiança (95%) (`conf_interval_lower`, `conf_interval_upper`)**: Calculado estatisticamente (SciPy) usando a variância dos erros quadráticos das predições do conjunto de teste contra os valores reais.
+* **Log RMSE (`test_log_rmse`)**: RMSE em logaritmo natural `log(PGA)`.
+* **Log R² (`log_r2`)**: Coeficiente de Determinação em logaritmo natural `log(PGA)`.

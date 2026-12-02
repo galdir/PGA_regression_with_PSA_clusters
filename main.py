@@ -21,10 +21,11 @@ Pré-requisitos e entradas
   ``data_preparation.py`` (e o ADR 0004) para detalhes do protocolo, restrições
   e critérios lexicográficos.
 - Os caminhos de salvamento e carregamento vinculam os modelos ao
-  ``ExperimentContext`` (esquemas ``psa_v2_experiment_context_v3`` e
-  ``psa_v2_model_binding_v3`` em ``.meta.json``) e rejeitam artefatos antigos
-  (``v1``/``v2``) ou incompatíveis gerados sob outro experimento, protocolo,
-  magnitude ou split.
+  ``ExperimentContext`` (esquemas ``psa_v2_experiment_context_v4`` e
+  ``psa_v2_model_binding_v4`` em ``.meta.json``, registrando
+  ``model_num_features`` com as 5 features GMPE) e rejeitam artefatos antigos
+  (``v1``/``v2``/``v3``) ou incompatíveis gerados sob outro experimento,
+  protocolo, conjunto de features, magnitude ou split.
 
 Como executar
 -------------
@@ -570,8 +571,8 @@ def run_training_pipeline(
                 df_test,
                 pred_base,
                 pred_cluster,
-                "calculated_epicentral_distance",
-                "Distância Epicentral (km)",
+                "calculated_hypocentral_distance",
+                "Distância Hipocentral (km)",
                 output_path=str(resolved_results_dir / "error_analysis_xgb_dist.png"),
             )
 
