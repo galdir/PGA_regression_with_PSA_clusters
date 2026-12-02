@@ -311,6 +311,60 @@ def test_tune_xgboost_optimizes_n_estimators_without_early_stopping_leakage():
     assert np.all(final_pipe.predict(X_train) > 0)
 
 
+def test_tune_dnn_optimizes_epochs_without_early_stopping_and_aligns_with_main(tmp_path: Path):
+    """tune_dnn otimiza epochs/arquitetura sem early stopping e alinha com _train_evaluate_dnn e persistência Keras."""
+    import tensorflow as tf
+
+    import main as main_module
+    import modeling
+
+    X_train, y_train, groups, preprocessor = _make_log_scale_tuning_data()
+    study = modeling.tune_dnn(X_train, y_train, groups, preprocessor, n_trials=2, random_state=42)
+    params = study.best_params
+
+    assert "optimal_epochs" not in params
+    assert 1 <= params["n_hidden_layers"] <= 3
+    assert 16 <= params["n_neurons"] <= 256
+    assert isinstance(params["funnel"], bool)
+    assert 3e-4 <= params["learning_rate"] <= 2e-2
+    assert params["optimizer"] in {"adamw", "adam", "nesterov"}
+    assert params["activation"] in {"relu", "swish"}
+    assert 0.0 <= params["dropout_rate"] <= 0.4
+    assert 1e-5 <= params["weight_decay"] <= 1e-1
+    assert isinstance(params["use_batch_norm"], bool)
+    assert params["batch_size"] in {16, 32, 64}
+    assert 25 <= params["epochs"] <= 200
+
+    # Valida integração direta com _train_evaluate_dnn (100% de df_train) e serialização .keras
+    df = X_train.copy()
+    df["peak_ground_acceleration"] = y_train.to_numpy()
+    df["seismic_id"] = groups.to_numpy()
+
+    experiments: dict[str, list[float]] = {}
+    trained_pipelines: dict[str, Any] = {}
+    fast_params = {**params, "epochs": 5}
+
+    main_module._train_evaluate_dnn(
+        df,
+        df,
+        preprocessor,
+        "Deep Neural Network",
+        fast_params,
+        random_state=42,
+        experiments=experiments,
+        trained_pipelines=trained_pipelines,
+    )
+
+    assert "Deep Neural Network" in experiments
+    assert np.isfinite(experiments["Deep Neural Network"][4])  # test_log_rmse
+
+    keras_path = tmp_path / "dnn_model.keras"
+    trained_pipelines["Deep Neural Network"].named_steps["model"].save(keras_path)
+    reloaded = tf.keras.models.load_model(keras_path)
+    preds = reloaded.predict(preprocessor.transform(df), verbose=0).flatten()
+    assert np.all(np.isfinite(preds))
+
+
 @pytest.mark.parametrize("tuner_name", ["tune_random_forest", "tune_xgboost", "tune_dnn"])
 @pytest.mark.parametrize("bad_val", [0.0, -5.0, np.nan, np.inf])
 def test_tuners_reject_nonpositive_or_nonfinite_y_train(tuner_name: str, bad_val: float):

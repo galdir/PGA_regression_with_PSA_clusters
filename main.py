@@ -68,10 +68,8 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 from sklearn.metrics import r2_score, root_mean_squared_error
-from sklearn.model_selection import GroupShuffleSplit
 from sklearn.pipeline import Pipeline
 import tensorflow as tf
-from tensorflow.keras.callbacks import EarlyStopping
 
 import config
 from data_preparation import (
@@ -181,44 +179,43 @@ def _train_evaluate_dnn(
     experiments: dict[str, list[float]],
     trained_pipelines: dict[str, Pipeline],
 ) -> None:
-    """Treina e avalia a DNN agrupando a validação interna por ``seismic_id``."""
+    """Treina a DNN em 100% de ``df_train`` com os hiperparâmetros tunados e avalia em ``df_test``."""
     print(f"Executando experimento: {model_name}...")
+
+    tf.keras.backend.clear_session()
+    tf.keras.utils.set_random_seed(random_state)
 
     tf_x_train_full = preprocessor.fit_transform(df_train)
     y_train_dnn_log_full = np.log(df_train["peak_ground_acceleration"].to_numpy())
 
-    gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=random_state)
-    train_idx, val_idx = next(gss.split(df_train, groups=df_train["seismic_id"]))
-
-    tf_x_train = tf_x_train_full[train_idx]
-    tf_x_val = tf_x_train_full[val_idx]
-    y_train_log = y_train_dnn_log_full[train_idx]
-    y_val_log = y_train_dnn_log_full[val_idx]
+    epochs = int(dnn_params.get("epochs", dnn_params.get("optimal_epochs", 80)))
+    batch_size = int(dnn_params.get("batch_size", 32))
+    steps_per_epoch = max(1, int(np.ceil(len(tf_x_train_full) / batch_size)))
+    decay_steps = epochs * steps_per_epoch
 
     dnn_kwargs = {
         "n_hidden_layers": dnn_params.get(
             "n_hidden_layers", dnn_params.get("n_hidden", 1)
         ),
         "n_neurons": dnn_params.get("n_neurons", 128),
-        "activation": dnn_params.get("activation", "relu"),
+        "activation": dnn_params.get("activation", "swish"),
         "learning_rate": dnn_params.get("learning_rate", 0.001),
         "dropout_rate": dnn_params.get("dropout_rate", 0.1),
-        "optimizer": dnn_params.get("optimizer", "adam"),
+        "optimizer": dnn_params.get("optimizer", "adamw"),
+        "weight_decay": dnn_params.get("weight_decay", 1e-4),
+        "use_batch_norm": dnn_params.get("use_batch_norm", False),
+        "funnel": dnn_params.get("funnel", False),
+        "decay_steps": decay_steps,
+        "seed": random_state,
     }
 
     model = build_dnn_model(**dnn_kwargs)
-    es = EarlyStopping(
-        monitor="val_rmse", mode="min", patience=15, restore_best_weights=True
-    )
-
     model.fit(
-        tf_x_train,
-        y_train_log,
-        validation_data=(tf_x_val, y_val_log),
-        epochs=150,
-        batch_size=32,
+        tf_x_train_full,
+        y_train_dnn_log_full,
+        epochs=epochs,
+        batch_size=batch_size,
         verbose=0,
-        callbacks=[es],
     )
 
     pipeline = Pipeline([("preprocessor", preprocessor), ("model", model)])

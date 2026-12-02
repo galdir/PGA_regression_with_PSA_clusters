@@ -1,7 +1,7 @@
 import tensorflow as tf
 import keras
 from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import Dense, BatchNormalization, Dropout
+from tensorflow.keras.layers import Activation, BatchNormalization, Dense, Dropout
 
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
@@ -148,32 +148,96 @@ def build_xgboost(preprocessor: ColumnTransformer, n_estimators: int,
         ))
     ])
 
-def build_dnn_model(n_hidden_layers: int, n_neurons: int, 
-                    activation: str, learning_rate: float,
-                    dropout_rate: float, optimizer: str = "adam") -> Sequential:
-    """
-    Constrói e compila o modelo Keras (Deep Neural Network) 
-    usando os melhores hiperparâmetros encontrados pelo Optuna.
+def build_dnn_model(
+    n_hidden_layers: int,
+    n_neurons: int,
+    activation: str,
+    learning_rate: float,
+    dropout_rate: float,
+    optimizer: str = "adamw",
+    *,
+    weight_decay: float = 1e-4,
+    use_batch_norm: bool = False,
+    funnel: bool = False,
+    decay_steps: int | None = None,
+    seed: int = 42,
+) -> Sequential:
+    """Constrói e compila a Deep Neural Network (Keras Sequential) em ``log(PGA)``.
+
+    Aplica regularização L2 nos pesos densos (ou ``weight_decay`` desacoplado no
+    ``AdamW``), ``BatchNormalization`` opcional pré-ativação, ``Dropout`` opcional,
+    arquitetura opcional em funil e decaimento cosseno do *learning rate* quando
+    ``decay_steps`` é fornecido.
     """
     model = Sequential()
-    for _ in range(n_hidden_layers):
-        model.add(Dense(n_neurons, activation=activation, kernel_initializer=tf.keras.initializers.HeNormal(seed=42)))
-        model.add(BatchNormalization())
-        if dropout_rate > 0.0:
-            model.add(Dropout(dropout_rate))
-    model.add(Dense(1))
+    # Com AdamW o weight_decay já é desacoplado no otimizador; evitamos duplicar L2 nas camadas.
+    use_kernel_l2 = weight_decay > 0.0 and optimizer != "adamw"
 
-    rmse_metric = tf.keras.metrics.RootMeanSquaredError(name='rmse')
-    
+    for layer_idx in range(n_hidden_layers):
+        units = max(8, n_neurons // (2 ** layer_idx)) if funnel else n_neurons
+        regularizer = (
+            tf.keras.regularizers.L2(weight_decay) if use_kernel_l2 else None
+        )
+        initializer = tf.keras.initializers.HeNormal(seed=seed + layer_idx)
+
+        if use_batch_norm:
+            model.add(
+                Dense(
+                    units,
+                    use_bias=False,
+                    kernel_initializer=initializer,
+                    kernel_regularizer=regularizer,
+                )
+            )
+            model.add(BatchNormalization())
+            model.add(Activation(activation))
+        else:
+            model.add(
+                Dense(
+                    units,
+                    activation=activation,
+                    kernel_initializer=initializer,
+                    kernel_regularizer=regularizer,
+                )
+            )
+
+        if dropout_rate > 0.0:
+            model.add(Dropout(dropout_rate, seed=seed + layer_idx))
+
+    model.add(
+        Dense(
+            1,
+            kernel_initializer=tf.keras.initializers.GlorotUniform(
+                seed=seed + n_hidden_layers
+            ),
+        )
+    )
+
+    rmse_metric = tf.keras.metrics.RootMeanSquaredError(name="rmse")
+
+    lr_schedule = (
+        tf.keras.optimizers.schedules.CosineDecay(
+            initial_learning_rate=learning_rate,
+            decay_steps=decay_steps,
+            alpha=0.05,
+        )
+        if decay_steps is not None and decay_steps > 0
+        else learning_rate
+    )
+
     if optimizer == "sgd":
-        opt = tf.keras.optimizers.SGD(learning_rate=learning_rate, clipnorm=1.0)
+        opt = tf.keras.optimizers.SGD(learning_rate=lr_schedule, clipnorm=1.0)
     elif optimizer == "nesterov":
-        opt = tf.keras.optimizers.SGD(learning_rate=learning_rate, nesterov=True, momentum=0.9, clipnorm=1.0)
+        opt = tf.keras.optimizers.SGD(
+            learning_rate=lr_schedule, nesterov=True, momentum=0.9, clipnorm=1.0
+        )
     elif optimizer == "adamw":
-        opt = tf.keras.optimizers.AdamW(learning_rate=learning_rate, clipnorm=1.0)
+        opt = tf.keras.optimizers.AdamW(
+            learning_rate=lr_schedule, weight_decay=weight_decay, clipnorm=1.0
+        )
     else:
-        opt = tf.keras.optimizers.Adam(learning_rate=learning_rate, clipnorm=1.0)
-        
+        opt = tf.keras.optimizers.Adam(learning_rate=lr_schedule, clipnorm=1.0)
+
     model.compile(loss="mean_squared_error", optimizer=opt, metrics=[rmse_metric])
     return model
 
@@ -280,11 +344,21 @@ def tune_xgboost(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series,
     return study
 
 
-def tune_dnn(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series, 
-             preprocessor: ColumnTransformer, n_trials: int = 100, random_state: int = 42):
-    """
-    Executa a busca de hiperparâmetros para a Deep Neural Network usando Optuna e GroupKFold
-    diretamente em log(PGA).
+def tune_dnn(
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    groups: pd.Series,
+    preprocessor: ColumnTransformer,
+    n_trials: int = 100,
+    random_state: int = 42,
+):
+    """Executa a busca de hiperparâmetros para a Deep Neural Network usando Optuna e GroupKFold
+    diretamente em ``log(PGA)``.
+
+    O número de épocas (``epochs``) e o ``batch_size`` são otimizados diretamente na
+    validação cruzada — sem early stopping sobre o fold de validação e sem pruner
+    intermediário — para eliminar o viés otimista de parada antecipada e avaliar
+    exatamente a configuração treinada em ``main.py``.
 
     Espera ``y_train`` em escala linear com valores finitos e estritamente positivos
     (``> 0``), levantando ``ValueError`` caso contrário antes de aplicar ``np.log``.
@@ -293,17 +367,28 @@ def tune_dnn(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series,
 
     def objective(trial):
         n_hidden_layers = trial.suggest_int("n_hidden_layers", 1, 3)
-        n_neurons = trial.suggest_int("n_neurons", 16, 512, log=True)
-        learning_rate = trial.suggest_float("learning_rate", 1e-4, 1e-2, log=True)
-        optimizer = trial.suggest_categorical("optimizer", ["adam", "nesterov", "sgd"])
+        n_neurons = trial.suggest_int("n_neurons", 16, 256, log=True)
+        funnel = trial.suggest_categorical("funnel", [False, True])
+        learning_rate = trial.suggest_float("learning_rate", 3e-4, 2e-2, log=True)
+        optimizer = trial.suggest_categorical("optimizer", ["adamw", "adam", "nesterov"])
         activation = trial.suggest_categorical("activation", ["relu", "swish"])
-        dropout_rate = trial.suggest_float("dropout_rate", 0.0, 0.5, step=0.1)
+        dropout_rate = trial.suggest_float("dropout_rate", 0.0, 0.4, step=0.1)
+        weight_decay = trial.suggest_float("weight_decay", 1e-5, 1e-1, log=True)
+        use_batch_norm = trial.suggest_categorical("use_batch_norm", [False, True])
+        batch_size = trial.suggest_categorical("batch_size", [16, 32, 64])
+        epochs = trial.suggest_int("epochs", 25, 200)
 
         gkf = GroupKFold(n_splits=5)
         rmses = []
-        best_epochs = []
 
-        for step, (train_idx, val_idx) in enumerate(gkf.split(X_train, y_train, groups=groups)):
+        for step, (train_idx, val_idx) in enumerate(
+            gkf.split(X_train, y_train, groups=groups)
+        ):
+            # Limpa o grafo/memória entre folds e fixa seed determinística para reduzir ruído no TPE.
+            tf.keras.backend.clear_session()
+            fold_seed = random_state + step
+            tf.keras.utils.set_random_seed(fold_seed)
+
             X_train_fold = X_train.iloc[train_idx]
             X_val_fold = X_train.iloc[val_idx]
 
@@ -313,41 +398,48 @@ def tune_dnn(X_train: pd.DataFrame, y_train: pd.Series, groups: pd.Series,
             y_train_log = y_train_log_all[train_idx]
             y_val_log = y_train_log_all[val_idx]
 
-            model = build_dnn_model(n_hidden_layers, n_neurons, activation, learning_rate, dropout_rate, optimizer)
-            es = tf.keras.callbacks.EarlyStopping(monitor='val_rmse', mode='min', patience=10, restore_best_weights=True)
-            
-            history = model.fit(
-                X_train_processed, y_train_log,
-                validation_data=(X_val_processed, y_val_log),
-                epochs=100, batch_size=32, callbacks=[es], verbose=0
+            steps_per_epoch = max(1, int(np.ceil(len(X_train_processed) / batch_size)))
+            decay_steps = epochs * steps_per_epoch
+
+            model = build_dnn_model(
+                n_hidden_layers=n_hidden_layers,
+                n_neurons=n_neurons,
+                activation=activation,
+                learning_rate=learning_rate,
+                dropout_rate=dropout_rate,
+                optimizer=optimizer,
+                weight_decay=weight_decay,
+                use_batch_norm=use_batch_norm,
+                funnel=funnel,
+                decay_steps=decay_steps,
+                seed=fold_seed,
+            )
+
+            model.fit(
+                X_train_processed,
+                y_train_log,
+                epochs=epochs,
+                batch_size=batch_size,
+                verbose=0,
             )
 
             preds_log = model.predict(X_val_processed, verbose=0).flatten()
-            
+
             if np.isnan(preds_log).any() or np.isinf(preds_log).any():
-                raise optuna.TrialPruned("Model diverged resulting in NaN/Inf predictions.")
-                
+                tf.keras.backend.clear_session()
+                raise optuna.TrialPruned(
+                    "Model diverged resulting in NaN/Inf predictions."
+                )
+
             rmses.append(root_mean_squared_error(y_val_log, preds_log))
-            
-            val_rmse_history = history.history['val_rmse']
-            best_epochs.append(np.argmin(val_rmse_history) + 1)
 
-            trial.report(-np.mean(rmses), step=step)
-            if trial.should_prune():
-                raise optuna.TrialPruned()
+        tf.keras.backend.clear_session()
+        return -float(np.mean(rmses))
 
-        trial.set_user_attr("optimal_epochs", int(np.mean(best_epochs)))
-        return -np.mean(rmses)
-
+    # TPESampler com semente fixa para reprodutibilidade; sem pruner pois folds
+    # agrupados por evento sísmico apresentam variância alta entre si.
     sampler = optuna.samplers.TPESampler(seed=random_state)
-    pruner = optuna.pruners.MedianPruner(n_startup_trials=5, n_warmup_steps=2)
-    study = optuna.create_study(direction='maximize', sampler=sampler, pruner=pruner)
+    study = optuna.create_study(direction="maximize", sampler=sampler)
     study.optimize(objective, n_trials=n_trials)
 
-    class StudyWrapper:
-        def __init__(self, study):
-            self.best_value = study.best_value
-            self.best_params = study.best_params.copy()
-            self.best_params['optimal_epochs'] = study.best_trial.user_attrs.get("optimal_epochs", 50)
-            
-    return StudyWrapper(study)
+    return study

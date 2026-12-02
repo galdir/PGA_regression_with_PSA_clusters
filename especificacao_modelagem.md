@@ -41,15 +41,15 @@ O ajuste de hiperparâmetros foi implementado de forma a proteger contra vazamen
 * **Métrica Objetivo**: Maximização de `neg_log_rmse` (`objective_metric="neg_log_rmse"`, `best_score_neg_log_rmse`) — isto é, `neg_root_mean_squared_error` diretamente em `log(PGA)` (`np.log`) — para Random Forest, XGBoost e DNN no Optuna (rejeitando JSONs legados sem `objective_metric="neg_log_rmse"`).
 * **Nota metodológica**: A migração para `v0005`, o protocolo `known_stations_mw_stratified_v3` (versão `3.0`; consulte `data_preparation.py` e o ADR 0004) e os contratos `psa_v2_experiment_context_v5` / `psa_v2_model_binding_v5` estruturam o split externo único em estações conhecidas com cobertura dos extremos globais de `gcmt_mw` no treino pré-LOF (escopo de interpolação em magnitude: não avalia extrapolação fora dessa faixa nem estabilidade entre múltiplos splits) e o cálculo dos perfis espectrais (`ln(H/V)` e resíduos de sítio `δS2S`) e clusters (`KMeans` ponderado em $\sqrt{\Delta \ln T}$ sem `MinMaxScaler`, `n_init=50`) exclusivamente no treino pré-LOF; o reajuste interno por fold e o pré-processamento interno da DNN permanecem escopo separado.
 
-### 4.2. Detalhes de Busca e *Early Stopping*
+### 4.2. Detalhes de Busca e Regularização
 * **Random Forest**: Ajusta `RandomForestRegressor` diretamente sobre `np.log(y_train)` dentro do `GroupKFold(n_splits=5)` do Optuna, mantendo `TransformedTargetRegressor` em `build_random_forest`.
 * **XGBoost**:
-  * Utiliza Pruning (`MedianPruner`) no Optuna para interromper *trials* ruins baseando-se no desempenho em cada dobra (*fold*).
+  * Otimiza `n_estimators` diretamente no `GroupKFold(n_splits=5)` sem *early stopping* sobre o fold de validação e sem *pruning* intermediário (devido à alta variância entre folds agrupados por evento sísmico).
   * Avaliação do RMSE no Optuna é feita diretamente no espaço `log(PGA)` (sem inverter com `np.exp`).
 * **DNN**:
-  * Callbacks: `EarlyStopping` monitorando o `val_rmse` em `log(PGA)` com paciência de 10 épocas, restaurando os melhores pesos.
+  * Otimiza `epochs` (`25..200`) e `batch_size` (`16, 32, 64`) diretamente no `GroupKFold(n_splits=5)` sem *early stopping* sobre o fold de validação e sem *pruning* intermediário, com limpeza de sessão e seed determinística por fold, avaliando exatamente a configuração treinada em 100% de `df_train` no `main.py`.
+  * Arquitetura e regularização tunáveis: `n_hidden_layers` (`1..3`), `n_neurons` (`16..256`), `funnel` (`False/True`), `use_batch_norm` (`False/True`, pré-ativação), `dropout_rate` (`0.0..0.4`), `weight_decay` (L2 nos pesos densos ou desacoplado no `AdamW`), ativação (`relu`, `swish`), otimizadores (`adamw`, `adam`, `nesterov`) e agenda `CosineDecay` de *learning rate*.
   * Avaliação do RMSE no Optuna é feita diretamente no espaço `log(PGA)` (sem inverter com `np.exp`).
-  * Otimizadores testados: Adam, AdamW, Nesterov, SGD.
 
 ## 5. Avaliação do Modelo (Evaluation)
 Métricas acompanhadas para o conjunto de testes (exigindo valores finitos e estritamente positivos antes de `np.log`):
