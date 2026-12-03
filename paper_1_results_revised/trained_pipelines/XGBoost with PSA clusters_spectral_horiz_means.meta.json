@@ -1,7 +1,7 @@
 {
   "binding_schema_version": "psa_v2_model_binding_v5",
   "context_schema_version": "psa_v2_experiment_context_v5",
-  "context_hash": "5a172ac76d827d8829eacbd6ae60d504f2edc02573f831d324b07417cfd826af",
+  "context_hash": "ec5f6dfa48595a4ea5db2e410cf07190fc627c288c82466f6db247821286532d",
   "publication_version": "v0005",
   "analysis_magnitude_column": "gcmt_mw",
   "model_num_features": [
@@ -67,7 +67,7 @@
     "representation": "spectral_horiz_means",
     "cluster_column": "clusters_spectral_horiz_means",
     "profile_method": "gmpe_ols_s2s_residual",
-    "k": 2,
+    "k": 3,
     "random_state": 42
   }
 }
