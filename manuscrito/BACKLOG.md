@@ -24,6 +24,20 @@ Anotação de 28 de novembro de 2026 com as pendências identificadas na compara
 
 - [ ] **Alinhar a documentação do repositório ao protocolo consolidado.** Revisar [README](../README.md), [especificação de modelagem](../especificacao_modelagem.md), [arquitetura do pipeline](../especificacao_arquitetura_pipeline.md) e [especificação das figuras](../especificacao_gerador_figuras.md), preservando uma explicação consistente com o código e a execução usada no artigo.
 
+## Ideias de novas features e experimentos complementares
+
+Anotações para avaliar extensões de engenharia de atributos, especialmente para explorar melhor os modelos não-lineares (Random Forest, XGBoost e DNN) e reduzir o trade-off nos extremos em escala linear:
+
+- [ ] **Testar features espaciais e de propagação já presentes no catálogo (maior potencial para modelos não-lineares).** Avaliar `latitude` e `longitude` do epicentro, `calculated_azimuth` codificado como `sin(θ)` e `cos(θ)` (evitando descontinuidade em 0°/360°), `calculated_incidence_angle` e `angle_to_the_nearest_horizontal_sensor` — todas disponíveis em [earthquakes_pga.csv](../earthquakes_pga.csv) com < 0,2% de ausentes e conhecidas *a priori*. Monitorar na validação cruzada agrupada por `seismic_id` o risco de *overfitting* geográfico em regiões com poucos eventos.
+
+- [ ] **Testar representação contínua do sítio (experimento complementar para modelos não-lineares).** Avaliar o uso das distâncias contínuas de cada estação aos centróides do K-Means ou dos primeiros componentes principais (PCA) do perfil espectral PSA, sempre ajustados exclusivamente em `train_pre_lof_df`. Permite que árvores e DNN aprendam interações suaves entre resposta espectral, magnitude e distância, sem substituir a avaliação principal baseada em clusters discretos.
+
+- [ ] **Avaliar termos físicos derivados de GMPEs clássicas.** Testar saturação em magnitude (`gcmt_mw²`), interação `gcmt_mw × log_hypocentral_distance`, saturação em campo próximo (`ln(sqrt(R² + c²))`) e interações `cluster × gcmt_mw` ou `cluster × log_hypocentral_distance` (para capturar resposta não-linear do solo em eventos fortes, onde `test_rmse` linear hoje se degrada mais).
+
+- [ ] **Executar tuning específico ao adicionar features/clusters e definir escopo do `δS2S`.** Ao testar novas features, habilitar `USE_CLUSTER_SPECIFIC_TUNING = True` em [config.py](../config.py) para reotimizar RF, XGBoost e DNN em [run_tuning.py](../run_tuning.py) no novo espaço de entrada. Decidir explicitamente se as novas features entram apenas na regressão de PGA ou também no OLS que calcula os resíduos de sítio (`δS2S`) em [data_preparation.py](../data_preparation.py).
+
+- [ ] **Preservar restrições contra vazamento e preservar a hipótese dos clusters.** Não incluir `duration` (medida *a posteriori* no acelerograma — *data leakage* operacional) nem `station_latitude`, `station_longitude` ou `station_key` (memorizariam estações conhecidas e anulariam o papel dos clusters). Se `soil_type` for aproveitado após padronização dos rótulos, usá-lo apenas como *baseline* comparativo (*clusters de PSA vs. classificação tradicional de solo*).
+
 ## Referência dos resultados anteriores às correções
 
 Os números abaixo registram a divergência encontrada. Como a amostra e o protocolo mudaram entre a v12 e a execução atual, a diferença absoluta de RMSE não mede uma piora isolada dos modelos. A execução atual ainda apresenta as pendências metodológicas listadas acima.

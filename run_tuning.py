@@ -37,17 +37,23 @@ Como executar
     # Otimizar XGBoost com uma representação específica de cluster
     python run_tuning.py --model xgb --cluster clusters_spectral_means
 
+    # Otimizar XGBoost em lote para todos os clusters de estação configurados
+    python run_tuning.py --model xgb --cluster all
+
 Argumentos
 ----------
 --model   : (Obrigatório) ``rf``, ``xgb`` ou ``dnn``.
 --trials  : (Opcional) Número máximo de iterações. Padrão: 500 para RF/XGB, 100 para DNN.
---cluster : (Opcional) Coluna de cluster de ``config.CLUSTER_COLUMNS`` ou ``none`` (padrão).
+--cluster : (Opcional) Coluna de cluster de ``config.CLUSTER_COLUMNS``, ``all`` (todos os clusters em lote) ou ``none`` (padrão).
 
 Saída e efeitos observáveis
 ---------------------------
 Grava ``tuning_results_<modelo>[_<cluster>].json`` em ``config.RESULTS_DIR`` com
 ``objective_metric`` igual a ``"neg_log_rmse"``, ``best_score_neg_log_rmse`` e
-``best_params``.
+``best_params``. Com ``--cluster all``, grava incrementalmente um arquivo JSON
+para cada coluna de ``config.CLUSTER_COLUMNS`` (sem gerar o arquivo base sem
+cluster), sobrescrevendo arquivos pré-existentes e interrompendo imediatamente
+(fail-fast) em caso de falha, preservando os arquivos já concluídos.
 
 Nota metodológica
 -----------------
@@ -73,6 +79,68 @@ from modeling import get_preprocessor, tune_dnn, tune_random_forest, tune_xgboos
 _DEFAULT_TRIALS = {"rf": 500, "xgb": 500, "dnn": 100}
 
 
+def _run_single_target_tuning(
+    *,
+    model: str,
+    cluster_target: str,
+    X_train: Any,
+    y_train: Any,
+    groups: Any,
+    tuner_fn: Callable[..., Any],
+    n_trials: int,
+    random_state: int,
+    results_dir: Path,
+) -> dict[str, Any]:
+    """Executa o tuning de um único alvo (``'none'`` ou coluna de cluster) e grava o JSON."""
+    if cluster_target != "none":
+        preprocessor = get_preprocessor(
+            num_attributes=config.V2_MODEL_NUM_FEATURES,
+            cat_attributes=[cluster_target],
+        )
+        output_suffix = f"_{model}_{cluster_target}"
+    else:
+        preprocessor = get_preprocessor(num_attributes=config.V2_MODEL_NUM_FEATURES)
+        output_suffix = f"_{model}"
+
+    results_dir.mkdir(parents=True, exist_ok=True)
+    results_file = results_dir / f"tuning_results{output_suffix}.json"
+
+    print(
+        f"\nIniciando busca de hiperparâmetros para: {model.upper()} "
+        f"(Cluster: {cluster_target} | Magnitude: {config.ANALYSIS_MAGNITUDE_COLUMN})"
+    )
+    print(f"Máximo de iterações definidas: {n_trials}")
+
+    study = tuner_fn(
+        X_train,
+        y_train,
+        groups,
+        preprocessor,
+        n_trials=n_trials,
+        random_state=random_state,
+    )
+    results = {
+        "objective_metric": "neg_log_rmse",
+        "best_score_neg_log_rmse": study.best_value,
+        "best_params": study.best_params,
+    }
+
+    if model == "dnn":
+        print("\nMelhores parâmetros encontrados para o DNN:")
+        print(results["best_params"])
+
+    with results_file.open("w", encoding="utf-8") as f:
+        json.dump(results, f, indent=4, ensure_ascii=False)
+
+    print("\nBusca finalizada com sucesso!")
+    print(f"Os melhores hiperparâmetros foram salvos em: {results_file}")
+
+    return {
+        "results": results,
+        "results_file": results_file,
+    }
+
+
 def run_tuning_flow(
     *,
     model: str,
@@ -92,7 +160,8 @@ def run_tuning_flow(
     model:
         Identificador do modelo (``'rf'``, ``'xgb'`` ou ``'dnn'``).
     cluster:
-        Coluna de cluster de ``config.CLUSTER_COLUMNS`` ou ``'none'`` (padrão).
+        Coluna de cluster de ``config.CLUSTER_COLUMNS``, ``'none'`` (padrão)
+        ou ``'all'`` para executar em lote todas as representações configuradas.
     trials:
         Número máximo de iterações; quando omitido, usa o padrão do modelo.
     pga_path, psa_v2_dir, prep_config, random_state:
@@ -105,15 +174,26 @@ def run_tuning_flow(
     Retorno
     -------
     dict[str, Any]
-        Dicionário com chaves ``prepared``, ``results`` e ``results_file``.
+        Para chamadas unitárias (``'none'`` ou cluster específico), retorna
+        ``{'prepared', 'results', 'results_file'}``. Para ``cluster='all'``,
+        retorna ``{'prepared', 'runs'}``, com ``runs`` indexado pelo nome da
+        coluna de cluster na ordem de ``config.CLUSTER_COLUMNS``.
 
     Exceções
     --------
     ValueError, FileNotFoundError, RuntimeError
-        Levantadas para modelo inválido, falha na preparação ou ausência de ``train_df``.
+        Levantadas para modelo/cluster inválido, coluna de cluster ausente,
+        falha na preparação ou ausência de ``train_df``.
     """
     if model not in _DEFAULT_TRIALS:
         raise ValueError(f"Modelo inválido para tuning: '{model}'.")
+
+    valid_clusters = ("none", "all", *config.CLUSTER_COLUMNS)
+    if not isinstance(cluster, str) or cluster not in valid_clusters:
+        raise ValueError(
+            f"Valor inválido para cluster: {cluster!r}. "
+            f"Opções aceitas: {', '.join(valid_clusters)}."
+        )
 
     resolved_random_state = (
         config.RANDOM_STATE if random_state is None else random_state
@@ -135,62 +215,63 @@ def run_tuning_flow(
     print(format_preparation_summary(prepared))
 
     df_train = prepared.train_df
+    required_clusters = (
+        tuple(config.CLUSTER_COLUMNS)
+        if cluster == "all"
+        else (() if cluster == "none" else (cluster,))
+    )
+    missing_clusters = [col for col in required_clusters if col not in df_train.columns]
+    if missing_clusters:
+        raise ValueError(
+            "Coluna(s) de cluster ausente(s) no conjunto de treino preparado: "
+            f"{', '.join(missing_clusters)}."
+        )
+
     X_train = df_train.drop(columns=["peak_ground_acceleration"])
     y_train = df_train["peak_ground_acceleration"]
     groups = df_train["seismic_id"]
-
-    if cluster != "none":
-        preprocessor = get_preprocessor(
-            num_attributes=config.V2_MODEL_NUM_FEATURES,
-            cat_attributes=[cluster],
-        )
-        output_suffix = f"_{model}_{cluster}"
-    else:
-        preprocessor = get_preprocessor(num_attributes=config.V2_MODEL_NUM_FEATURES)
-        output_suffix = f"_{model}"
-
-    resolved_results_dir.mkdir(parents=True, exist_ok=True)
-    results_file = resolved_results_dir / f"tuning_results{output_suffix}.json"
-
-    print(
-        f"\nIniciando busca de hiperparâmetros para: {model.upper()} "
-        f"(Cluster: {cluster} | Magnitude: {config.ANALYSIS_MAGNITUDE_COLUMN})"
-    )
-    print(f"Máximo de iterações definidas: {resolved_trials}")
 
     tuner_map = tuners or {
         "rf": tune_random_forest,
         "xgb": tune_xgboost,
         "dnn": tune_dnn,
     }
-    study = tuner_map[model](
-        X_train,
-        y_train,
-        groups,
-        preprocessor,
+    tuner_fn = tuner_map[model]
+
+    if cluster == "all":
+        runs = {
+            cluster_target: _run_single_target_tuning(
+                model=model,
+                cluster_target=cluster_target,
+                X_train=X_train,
+                y_train=y_train,
+                groups=groups,
+                tuner_fn=tuner_fn,
+                n_trials=resolved_trials,
+                random_state=resolved_random_state,
+                results_dir=resolved_results_dir,
+            )
+            for cluster_target in config.CLUSTER_COLUMNS
+        }
+        return {
+            "prepared": prepared,
+            "runs": runs,
+        }
+
+    single_run = _run_single_target_tuning(
+        model=model,
+        cluster_target=cluster,
+        X_train=X_train,
+        y_train=y_train,
+        groups=groups,
+        tuner_fn=tuner_fn,
         n_trials=resolved_trials,
         random_state=resolved_random_state,
+        results_dir=resolved_results_dir,
     )
-    results = {
-        "objective_metric": "neg_log_rmse",
-        "best_score_neg_log_rmse": study.best_value,
-        "best_params": study.best_params,
-    }
-
-    if model == "dnn":
-        print("\nMelhores parâmetros encontrados para o DNN:")
-        print(results["best_params"])
-
-    with results_file.open("w", encoding="utf-8") as f:
-        json.dump(results, f, indent=4, ensure_ascii=False)
-
-    print("\nBusca finalizada com sucesso!")
-    print(f"Os melhores hiperparâmetros foram salvos em: {results_file}")
-
     return {
         "prepared": prepared,
-        "results": results,
-        "results_file": results_file,
+        **single_run,
     }
 
 
@@ -216,8 +297,11 @@ def main() -> None:
         "--cluster",
         type=str,
         default="none",
-        choices=["none"] + config.CLUSTER_COLUMNS,
-        help="Atributo de cluster para otimizar (padrão: 'none' para modelo base)",
+        choices=["none", "all"] + config.CLUSTER_COLUMNS,
+        help=(
+            "Atributo de cluster para otimizar, 'all' para todos os clusters "
+            "configurados, ou 'none' para modelo base (padrão: 'none')"
+        ),
     )
     args = parser.parse_args()
 

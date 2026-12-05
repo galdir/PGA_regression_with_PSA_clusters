@@ -11,6 +11,7 @@ python run_cluster_analysis.py
 python run_tuning.py --model rf --cluster none --trials 500
 python run_tuning.py --model xgb --cluster none --trials 500
 python run_tuning.py --model dnn --cluster none --trials 100
+python run_tuning.py --model xgb --cluster all --trials 500
 
 
 python main.py
