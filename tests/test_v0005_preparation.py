@@ -782,3 +782,167 @@ def test_prepare_data_v2_lof_removes_synthetic_outlier_in_new_space_only_from_tr
     assert res.split_info["protocol_id"] == "known_stations_mw_stratified_v3"
     assert res.diagnostics["clustering"]["history_scope"] == "train_pre_lof"
     assert res.diagnostics["clustering"]["history_records_count"] == len(res.train_pre_lof_df)
+
+
+def _make_controlled_outlier_rows() -> tuple[list[dict[str, Any]], str]:
+    rng = np.random.default_rng(42)
+    rows: list[dict[str, Any]] = []
+    event_specs = [
+        ("S0_MIN", 5.5, 1000),
+        ("S0_B", 6.0, 2),
+        ("S1_A", 6.2, 4),
+        ("S1_B", 6.4, 2),
+        ("S2_A", 6.8, 4),
+        ("S2_B", 7.0, 2),
+        ("S3_A", 7.4, 2),
+        ("S3_MAX", 8.2, 4),
+    ]
+    for ev_id, mw, n_recs in event_specs:
+        for i in range(n_recs):
+            rows.append(
+                _make_pga_row(
+                    f"{ev_id}/STA1_{i:04d}",
+                    ev_id,
+                    "STA1",
+                    f"STA1_{i:04d}",
+                    gcmt_mw=mw,
+                    depth=float(15.0 + rng.normal(0.0, 0.5)),
+                    hypocentral=float(60.0 + rng.normal(0.0, 1.0)),
+                    pga=float(10.0 + rng.normal(0.0, 0.5)),
+                )
+            )
+    outlier_id = "S0_MIN/STA1_OUTLIER"
+    rows.append(
+        _make_pga_row(
+            outlier_id,
+            "S0_MIN",
+            "STA1",
+            "STA1_OUTLIER",
+            gcmt_mw=5.5,
+            depth=0.05,
+            hypocentral=5000.0,
+            pga=500.0,
+        )
+    )
+    return rows, outlier_id
+
+
+def test_use_lof_global_default_and_strict_boolean_validation(tmp_path: Path):
+    """Valida USE_LOF_OUTLIER_REMOVAL padrão e rejeição estrita de use_lof não-booleano antes de I/O."""
+    import config
+
+    assert config.USE_LOF_OUTLIER_REMOVAL is True
+    assert isinstance(config.USE_LOF_OUTLIER_REMOVAL, bool)
+
+    missing_pga = str(tmp_path / "missing_pga.csv")
+    missing_psa = str(tmp_path / "missing_psa_dir")
+
+    for invalid_value in ("false", "true", 0, 1, None, [], {}):
+        for run_split in (True, False):
+            with pytest.raises(ValueError, match="use_lof"):
+                prepare_data(
+                    use_v2=True,
+                    pga_path=missing_pga,
+                    psa_v2_dir=missing_psa,
+                    prep_config={"run_split": run_split, "use_lof": invalid_value},
+                )
+
+
+def test_use_lof_false_preserves_train_records_profiles_clusters_and_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Com use_lof=False, treino preserva todos os registros pré-LOF e perfis/clusters permanecem invariantes."""
+    import config
+    from psa_v2 import format_preparation_summary
+
+    rows, outlier_id = _make_controlled_outlier_rows()
+    pga_path, psa_dir = build_v2_fixture(tmp_path / "lof_toggle", pga_rows=rows)
+    base_cfg = {
+        "representations": ["spectral_means"],
+        "k_values": {"spectral_means": 1},
+        "lof_n_neighbors": 200,
+    }
+
+    res_on = prepare_data(
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config={**base_cfg, "use_lof": True},
+    )
+    res_off = prepare_data(
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config={**base_cfg, "use_lof": False},
+    )
+
+    assert res_on.diagnostics["config"]["use_lof"] is True
+    assert res_on.diagnostics["config"]["lof_n_neighbors"] == 200
+    assert res_off.diagnostics["config"]["use_lof"] is False
+    assert res_off.diagnostics["config"]["lof_n_neighbors"] == 200
+
+    assert res_off.train_pre_lof_df is not None
+    assert res_off.train_df is not None
+    assert res_off.test_df is not None
+    assert outlier_id in set(res_off.train_df["record_id"])
+    assert res_off.train_df["record_id"].tolist() == res_off.train_pre_lof_df["record_id"].tolist()
+    assert list(res_off.train_df.index) == list(range(len(res_off.train_df)))
+    assert "clusters_spectral_means" in res_off.train_df.columns
+    assert res_off.diagnostics["counts"]["lof_removed_records"] == 0
+    assert (
+        res_off.diagnostics["counts"]["train_post_lof_records"]
+        == res_off.diagnostics["counts"]["train_pre_lof_records"]
+    )
+    for stratum_id, stratum_data in res_off.split_info["strata"].items():
+        post_stratum = res_off.diagnostics["counts"]["train_post_lof_by_stratum"][stratum_id]
+        pre_stratum = stratum_data["train_pre_lof"]
+        assert post_stratum["records"] == pre_stratum["records"]
+        assert post_stratum["events"] == pre_stratum["events"]
+
+    # Invariância de train_pre_lof_df, test_df, profiles, support_counts e cluster_maps
+    pd.testing.assert_frame_equal(res_off.train_pre_lof_df, res_on.train_pre_lof_df)
+    pd.testing.assert_frame_equal(res_off.test_df, res_on.test_df)
+    pd.testing.assert_frame_equal(res_off.support_counts, res_on.support_counts)
+    assert res_off.cluster_maps == res_on.cluster_maps
+    for rep in res_on.profiles:
+        pd.testing.assert_frame_equal(res_off.profiles[rep], res_on.profiles[rep])
+    assert len(res_off.train_df) > len(res_on.train_df)
+
+    # Herança de config.USE_LOF_OUTLIER_REMOVAL quando omitido em prep_config
+    monkeypatch.setattr(config, "USE_LOF_OUTLIER_REMOVAL", False)
+    res_inherited = prepare_data(
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config=base_cfg,
+    )
+    assert res_inherited.diagnostics["config"]["use_lof"] is False
+    assert res_inherited.diagnostics["counts"]["lof_removed_records"] == 0
+
+    # Resumo com use_lof=False e run_split=True
+    summary_off = format_preparation_summary(res_off)
+    assert "LOF: desativado" in summary_off
+    assert "Removidos LOF: 0 (LOF desativado)" in summary_off
+    assert "pré-LOF" not in summary_off
+    assert "pós-LOF" not in summary_off
+    assert "Pré-LOF" not in summary_off
+    assert "Pós-LOF" not in summary_off
+
+    # Resumo com use_lof=False e run_split=False
+    res_off_nosplit = prepare_data(
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config={"run_split": False, "use_lof": False},
+    )
+    summary_off_nosplit = format_preparation_summary(res_off_nosplit)
+    assert "LOF: desativado" in summary_off_nosplit
+
+    # Resumo com use_lof=True preserva formato atual
+    summary_on = format_preparation_summary(res_on)
+    assert "LOF: desativado" not in summary_on
+    assert "Treino pré-LOF:" in summary_on
+    assert "Treino pós-LOF:" in summary_on
+    assert "Pré-LOF" in summary_on
+    assert "Pós-LOF" in summary_on

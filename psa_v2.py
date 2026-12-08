@@ -1243,6 +1243,22 @@ def apply_cluster_map(
     return out
 
 
+def _require_strict_bool(
+    value: Any,
+    *,
+    field_name: str,
+    source_name: str | None = None,
+) -> bool:
+    """Valida que ``value`` é estritamente ``bool`` (rejeita inteiros, strings e ``None``)."""
+    if not isinstance(value, bool):
+        location = f" em '{source_name}'" if source_name else ""
+        raise ValueError(
+            f"O campo '{field_name}'{location} deve ser um booleano estrito "
+            f"(True ou False); recebido {value!r} ({type(value).__name__})."
+        )
+    return value
+
+
 def prepare_v2_population(
     *,
     pga_path: str | Path | None = None,
@@ -1267,9 +1283,11 @@ def prepare_v2_population(
     prep_config:
         Dicionário opcional de configuração com chaves ``'pga_path'``,
         ``'psa_v2_dir'``, ``'random_state'``, ``'run_split'`` (padrão ``True``),
-        ``'target_test_ratio'`` (padrão ``0.2``), ``'lof_n_neighbors'``
-        (padrão ``200``), ``'run_clusters'``, ``'representations'``,
-        ``'k_values'`` e ``'period_range'`` (padrão ``(0.1, 2.0)``).
+        ``'target_test_ratio'`` (padrão ``0.2``), ``'use_lof'`` (booleano
+        estrito; padrão herdado de ``config.USE_LOF_OUTLIER_REMOVAL``),
+        ``'lof_n_neighbors'`` (padrão ``200``), ``'run_clusters'``,
+        ``'representations'``, ``'k_values'`` e ``'period_range'`` (padrão
+        ``(0.1, 2.0)``).
         A chave legada ``'test_event_count'`` não é aceita neste protocolo e
         produz ``ValueError`` mesmo quando ``run_split=False`` ou seu valor
         é ``None``.
@@ -1305,6 +1323,8 @@ def prepare_v2_population(
             f"estratificado '{SPLIT_PROTOCOL_ID}'; a quantidade de Eventos de "
             "teste decorre da otimização lexicográfica por Estrato de magnitude."
         )
+    raw_use_lof = cfg["use_lof"] if "use_lof" in cfg else config.USE_LOF_OUTLIER_REMOVAL
+    use_lof = _require_strict_bool(raw_use_lof, field_name="use_lof")
     resolved_pga_path = Path(
         pga_path or cfg.get("pga_path") or config.RAW_EARTHQUAKES_PGA_PATH
     )
@@ -1364,7 +1384,7 @@ def prepare_v2_population(
             target_test_ratio=target_test_ratio,
             random_state=resolved_random_state,
         )
-        if len(train_pre_lof_df) > 1:
+        if use_lof and len(train_pre_lof_df) > 1:
             # Limita n_neighbors ao máximo disponível em amostras sintéticas pequenas;
             # na população v0005 (1.317 registros de treino pré-LOF) preserva o padrão de 200.
             configured_neighbors = int(
@@ -1465,6 +1485,7 @@ def prepare_v2_population(
             "target_test_ratio": float(
                 cfg.get("target_test_ratio", config.V2_TARGET_TEST_RATIO)
             ),
+            "use_lof": use_lof,
             "lof_n_neighbors": int(
                 cfg.get("lof_n_neighbors", config.V2_LOF_N_NEIGHBORS)
             ),
@@ -2064,6 +2085,64 @@ def _validate_representations_metadata(
             )
 
 
+def _validate_lof_policy_consistency(
+    config_payload: Any,
+    history_policy: Any,
+    split_payload: Any,
+    *,
+    source_name: str,
+) -> None:
+    """Valida consistência entre ``config.use_lof``, ``history_policy.lof_applied_to`` e ``split``."""
+    if not isinstance(config_payload, dict):
+        raise ValueError(f"Campo 'config' deve ser um objeto JSON em '{source_name}'.")
+    if not isinstance(history_policy, dict):
+        raise ValueError(
+            f"Campo 'history_policy' deve ser um objeto JSON em '{source_name}'."
+        )
+    lof_applied_to = history_policy.get("lof_applied_to")
+    if lof_applied_to not in {"train_regression_only", "none"}:
+        raise ValueError(
+            f"Valor inválido para 'history_policy.lof_applied_to' em '{source_name}': "
+            f"{lof_applied_to!r}."
+        )
+
+    if "use_lof" in config_payload:
+        use_lof = _require_strict_bool(
+            config_payload["use_lof"],
+            field_name="config.use_lof",
+            source_name=source_name,
+        )
+        expected_applied = "train_regression_only" if use_lof else "none"
+        if lof_applied_to != expected_applied:
+            raise ValueError(
+                f"Inconsistência entre 'config.use_lof' ({use_lof!r}) e "
+                f"'history_policy.lof_applied_to' ({lof_applied_to!r}, esperado "
+                f"{expected_applied!r}) em '{source_name}'."
+            )
+    else:
+        if lof_applied_to != "train_regression_only":
+            raise ValueError(
+                f"Contexto sem 'config.use_lof' em '{source_name}' só é aceito "
+                "quando 'history_policy.lof_applied_to' == 'train_regression_only'."
+            )
+        use_lof = True
+
+    if not use_lof and isinstance(split_payload, dict):
+        removed_ids = split_payload.get("lof_removed_record_ids")
+        if removed_ids:
+            raise ValueError(
+                f"Contexto com 'use_lof=False' em '{source_name}' não pode ter "
+                "'split.lof_removed_record_ids' não vazio."
+            )
+        counts = split_payload.get("counts")
+        removed_count = counts.get("lof_removed_records") if isinstance(counts, dict) else None
+        if removed_count != 0:
+            raise ValueError(
+                f"Contexto com 'use_lof=False' em '{source_name}' exige "
+                f"'split.counts.lof_removed_records == 0' (recebido {removed_count!r})."
+            )
+
+
 def _validate_context_compatibility(
     context: ExperimentContext,
     *,
@@ -2113,6 +2192,12 @@ def _validate_context_compatibility(
         context.config,
         analysis_magnitude_column=context.analysis_magnitude_column,
     )
+    _validate_lof_policy_consistency(
+        context.config,
+        context.history_policy,
+        context.split,
+        source_name=source_name,
+    )
 
 
 def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
@@ -2156,14 +2241,17 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
     }
 
     clustering_diag = prepared.diagnostics["clustering"]
+    config_payload = dict(prepared.diagnostics.get("config", {}))
+    use_lof_flag = _require_strict_bool(
+        config_payload.get("use_lof"),
+        field_name="config.use_lof",
+    )
     period_grid = [float(p) for p in prepared.support_counts.index.tolist()]
     history_policy = {
         "history_scope": clustering_diag["history_scope"],
-        "lof_applied_to": "train_regression_only",
+        "lof_applied_to": "train_regression_only" if use_lof_flag else "none",
         "support_rule": "simultaneous_valid_V_H1_H2_trio_equal_weight",
     }
-
-    config_payload = dict(prepared.diagnostics.get("config", {}))
     analysis_mag = str(prepared.diagnostics["analysis_magnitude_column"])
     model_num_features = _validate_feature_list(
         list(config.V2_MODEL_NUM_FEATURES),
@@ -2926,6 +3014,7 @@ def format_preparation_summary(prepared: PreparedData) -> str:
     população sem a seção de protocolo, objetivos e estratos.
     """
     counts = prepared.diagnostics["counts"]
+    use_lof = (prepared.diagnostics.get("config") or {}).get("use_lof", True)
     lines = [
         "1. Preparação compartilhada (contrato PSA v2 / v0005) concluída:",
         f"   -> Publicação PSA: {prepared.diagnostics.get('publication_version')}",
@@ -2934,6 +3023,8 @@ def format_preparation_summary(prepared: PreparedData) -> str:
         f"   -> Registros no catálogo: {counts['catalog_records']}",
         f"   -> Registros elegíveis: {counts['eligible_records']}",
     ]
+    if not use_lof:
+        lines.append("   -> LOF: desativado")
 
     split_info = prepared.split_info
     df_train_pre = prepared.train_pre_lof_df
@@ -2951,16 +3042,27 @@ def format_preparation_summary(prepared: PreparedData) -> str:
             f"(v{split_info.get('protocol_version')}) | Alvo: {ratio_str} | "
             f"Semente: {split_info.get('random_state')}"
         )
-        lines.append(
-            f"   -> Registros - Treino pré-LOF: {len(df_train_pre)} | "
-            f"Removidos LOF: {counts.get('lof_removed_records', len(df_train_pre) - len(df_train))} | "
-            f"Treino pós-LOF: {len(df_train)} | Teste: {len(df_test)}"
-        )
-        lines.append(
-            f"   -> Eventos (seismic_id) - Treino pré-LOF: {df_train_pre['seismic_id'].nunique()} | "
-            f"Treino pós-LOF: {df_train['seismic_id'].nunique()} | "
-            f"Teste: {df_test['seismic_id'].nunique()}"
-        )
+        if use_lof:
+            lines.append(
+                f"   -> Registros - Treino pré-LOF: {len(df_train_pre)} | "
+                f"Removidos LOF: {counts.get('lof_removed_records', len(df_train_pre) - len(df_train))} | "
+                f"Treino pós-LOF: {len(df_train)} | Teste: {len(df_test)}"
+            )
+            lines.append(
+                f"   -> Eventos (seismic_id) - Treino pré-LOF: {df_train_pre['seismic_id'].nunique()} | "
+                f"Treino pós-LOF: {df_train['seismic_id'].nunique()} | "
+                f"Teste: {df_test['seismic_id'].nunique()}"
+            )
+        else:
+            lines.append(
+                f"   -> Registros - Treino: {len(df_train)} | "
+                f"Removidos LOF: 0 (LOF desativado) | "
+                f"Teste: {len(df_test)}"
+            )
+            lines.append(
+                f"   -> Eventos (seismic_id) - Treino: {df_train['seismic_id'].nunique()} | "
+                f"Teste: {df_test['seismic_id'].nunique()}"
+            )
         split_counts = split_info.get("counts") or {}
         lines.append(
             f"   -> Estações - Treino: {split_counts.get('train_stations', df_train_pre['station_key'].nunique())} | "
@@ -2971,17 +3073,23 @@ def format_preparation_summary(prepared: PreparedData) -> str:
 
         envelope = split_info.get("magnitude_envelope")
         if isinstance(envelope, dict):
+            train_envelope_label = "Treino pré-LOF" if use_lof else "Treino"
             lines.append(
                 f"   -> Envelope de {envelope.get('magnitude_column', config.ANALYSIS_MAGNITUDE_COLUMN)} "
                 f"({envelope.get('policy')}): "
-                f"Treino pré-LOF [{envelope.get('train_pre_lof_min_mw')}, "
+                f"{train_envelope_label} [{envelope.get('train_pre_lof_min_mw')}, "
                 f"{envelope.get('train_pre_lof_max_mw')}] | "
                 f"Teste [{envelope.get('test_min_mw')}, {envelope.get('test_max_mw')}]"
             )
 
         obj_rational = split_info.get("objective_vector_rational") or []
         if obj_rational:
-            lines.append("   -> Seis objetivos lexicográficos (pré-LOF):")
+            obj_header = (
+                "   -> Seis objetivos lexicográficos (pré-LOF):"
+                if use_lof
+                else "   -> Seis objetivos lexicográficos:"
+            )
+            lines.append(obj_header)
             for idx, item in enumerate(obj_rational, start=1):
                 lines.append(
                     f"      {idx}. {item['criterion']}: "
@@ -2997,11 +3105,17 @@ def format_preparation_summary(prepared: PreparedData) -> str:
                 pre_lof = stratum_data["train_pre_lof"]
                 post_lof = post_lof_by_stratum.get(stratum_id, {})
                 test_stratum = stratum_data["test"]
+                if use_lof:
+                    train_stratum_summary = (
+                        f"Pré-LOF {pre_lof['records']}R/{pre_lof['events']}E | "
+                        f"Pós-LOF {post_lof.get('records', '?')}R/{post_lof.get('events', '?')}E | "
+                    )
+                else:
+                    train_stratum_summary = f"Treino {pre_lof['records']}R/{pre_lof['events']}E | "
                 lines.append(
                     f"      - {stratum_data['label']} [{stratum_id}]: "
                     f"Elegível {eligible['records']}R/{eligible['events']}E | "
-                    f"Pré-LOF {pre_lof['records']}R/{pre_lof['events']}E | "
-                    f"Pós-LOF {post_lof.get('records', '?')}R/{post_lof.get('events', '?')}E | "
+                    f"{train_stratum_summary}"
                     f"Teste {test_stratum['records']}R/{test_stratum['events']}E "
                     f"(fração R={test_stratum['stratum_test_fraction_records']:.3f}, "
                     f"E={test_stratum['stratum_test_fraction_events']:.3f})"

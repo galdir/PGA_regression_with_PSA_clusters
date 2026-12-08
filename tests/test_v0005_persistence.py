@@ -987,3 +987,126 @@ def test_persistence_existing_v4_scientific_results_preserved_readonly_and_rejec
         str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in tracked_files
     }
     assert hashes_before == hashes_after
+
+
+def test_persistence_use_lof_roundtrip_tampering_and_v5_backcompat(tmp_path: Path):
+    """Valida use_lof em ExperimentContext: roundtrip, divergência de hash, rejeição de adulteração e retrocompatibilidade v5."""
+    import json
+    from dataclasses import replace
+
+    from evaluation import build_model_binding
+    from psa_v2 import _compute_context_hash, load_and_validate_psa_v2
+
+    # Prepara experimento controlado com use_lof=True e use_lof=False
+    prepared_on, pga_path, psa_dir = _make_controlled_experiment(tmp_path / "on")
+    prepared_off = prepare_data(
+        cluster_col="all",
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        random_state=42,
+        prep_config={
+            "target_test_ratio": 0.2,
+            "lof_n_neighbors": 3,
+            "use_lof": False,
+            "k_values": {
+                "spectral_coefs": 2,
+                "spectral_means": 2,
+                "spectral_horiz_means": 2,
+                "spectral_vert_means": 2,
+            },
+        },
+    )
+
+    dir_on = tmp_path / "ctx_on"
+    dir_off = tmp_path / "ctx_off"
+    ctx_on = save_experiment_context(prepared_on, dir_on)
+    ctx_off = save_experiment_context(prepared_off, dir_off)
+    reloaded_off = load_experiment_context(dir_off)
+
+    assert reloaded_off.schema_version == "psa_v2_experiment_context_v5"
+    assert reloaded_off.config["use_lof"] is False
+    assert reloaded_off.history_policy["lof_applied_to"] == "none"
+    assert reloaded_off.split["lof_removed_record_ids"] == []
+    assert reloaded_off.split["counts"]["lof_removed_records"] == 0
+
+    assert ctx_on.config["use_lof"] is True
+    assert ctx_on.history_policy["lof_applied_to"] == "train_regression_only"
+    assert len(ctx_on.split["lof_removed_record_ids"]) > 0
+    assert ctx_on.context_hash != reloaded_off.context_hash
+    assert reloaded_off.cluster_maps == ctx_on.cluster_maps
+    pd.testing.assert_frame_equal(reloaded_off.support_counts, ctx_on.support_counts)
+
+    binding_off = build_model_binding(reloaded_off, cluster_col="clusters_spectral_means")
+    assert binding_off["binding_schema_version"] == "psa_v2_model_binding_v5"
+
+    def _recompute_hash_and_write(manifest_path: Path, payload: dict[str, Any], ctx_ref) -> None:
+        representations_clean = {
+            rep: {k: v for k, v in meta.items() if k not in {"profile_file", "support_file"}}
+            for rep, meta in payload["representations"].items()
+        }
+        payload["context_hash"] = _compute_context_hash(
+            schema_version=payload["schema_version"],
+            publication_version=payload["publication_version"],
+            analysis_magnitude_column=payload["analysis_magnitude_column"],
+            model_num_features=payload["model_num_features"],
+            outlier_features=payload["outlier_features"],
+            clustering_policy=payload["clustering_policy"],
+            input_hashes=payload["input_hashes"],
+            config_payload=payload["config"],
+            period_grid=payload["period_grid"],
+            history_policy=payload["history_policy"],
+            split_payload=payload["split"],
+            representations_payload=representations_clean,
+            support_counts=ctx_ref.support_counts,
+            profiles=ctx_ref.profiles,
+        )
+        manifest_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    manifest_off_path = dir_off / "experiment_context.json"
+    original_off_raw = manifest_off_path.read_text(encoding="utf-8")
+
+    # 1) use_lof não-booleano mesmo com context_hash recalculado
+    for bad_val in ("false", 0, None):
+        tampered = json.loads(original_off_raw)
+        tampered["config"]["use_lof"] = bad_val
+        _recompute_hash_and_write(manifest_off_path, tampered, reloaded_off)
+        with pytest.raises(ValueError, match="use_lof"):
+            load_experiment_context(dir_off)
+
+    # 2) Contradição entre use_lof e history_policy["lof_applied_to"]
+    tampered = json.loads(original_off_raw)
+    tampered["history_policy"]["lof_applied_to"] = "train_regression_only"
+    _recompute_hash_and_write(manifest_off_path, tampered, reloaded_off)
+    with pytest.raises(ValueError, match="lof_applied_to|use_lof"):
+        load_experiment_context(dir_off)
+
+    # 3) use_lof=False com lof_removed_record_ids não vazio
+    tampered = json.loads(original_off_raw)
+    tampered["split"]["lof_removed_record_ids"] = ["EV2/STA3_01"]
+    _recompute_hash_and_write(manifest_off_path, tampered, reloaded_off)
+    with pytest.raises(ValueError, match="lof_removed_record_ids|use_lof"):
+        load_experiment_context(dir_off)
+
+    # 4) use_lof=False com lof_removed_records != 0
+    tampered = json.loads(original_off_raw)
+    tampered["split"]["counts"]["lof_removed_records"] = 1
+    _recompute_hash_and_write(manifest_off_path, tampered, reloaded_off)
+    with pytest.raises(ValueError, match="lof_removed_records|use_lof"):
+        load_experiment_context(dir_off)
+
+    # 5) use_lof ausente com lof_applied_to == "none" é rejeitado
+    tampered = json.loads(original_off_raw)
+    tampered["config"].pop("use_lof", None)
+    _recompute_hash_and_write(manifest_off_path, tampered, reloaded_off)
+    with pytest.raises(ValueError, match="use_lof|lof_applied_to"):
+        load_experiment_context(dir_off)
+
+    # 6) Retrocompatibilidade: contexto v5 pré-existente sem 'use_lof' com lof_applied_to == 'train_regression_only' é aceito
+    manifest_on_path = dir_on / "experiment_context.json"
+    legacy_v5_payload = json.loads(manifest_on_path.read_text(encoding="utf-8"))
+    legacy_v5_payload["config"].pop("use_lof", None)
+    _recompute_hash_and_write(manifest_on_path, legacy_v5_payload, ctx_on)
+    loaded_legacy_v5 = load_experiment_context(dir_on)
+    assert loaded_legacy_v5.history_policy["lof_applied_to"] == "train_regression_only"
+    assert "use_lof" not in loaded_legacy_v5.config
