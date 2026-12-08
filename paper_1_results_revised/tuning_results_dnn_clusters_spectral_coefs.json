@@ -1,0 +1,17 @@
+{
+    "objective_metric": "neg_log_rmse",
+    "best_score_neg_log_rmse": -0.7210268244413932,
+    "best_params": {
+        "n_hidden_layers": 1,
+        "n_neurons": 105,
+        "funnel": true,
+        "learning_rate": 0.00030864188556415707,
+        "optimizer": "nesterov",
+        "activation": "relu",
+        "dropout_rate": 0.30000000000000004,
+        "weight_decay": 0.0001654782384520375,
+        "use_batch_norm": true,
+        "batch_size": 16,
+        "epochs": 135
+    }
+}
