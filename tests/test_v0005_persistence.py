@@ -962,8 +962,9 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
 
 
 def test_persistence_existing_v4_scientific_results_preserved_readonly_and_rejected():
-    """Artefatos v4 existentes em paper_1_results_revised/ permanecem intactos e são rejeitados."""
+    """Artefatos existentes em paper_1_results_revised/ permanecem intactos e respeitam o contrato v5."""
     import hashlib
+    import json
 
     from evaluation import load_pipelines
 
@@ -973,16 +974,24 @@ def test_persistence_existing_v4_scientific_results_preserved_readonly_and_rejec
     tracked_files = sorted(
         p for p in [*context_dir.rglob("*"), *pipelines_dir.rglob("*")] if p.is_file()
     )
-    assert tracked_files, "Esperava artefatos v4 existentes em paper_1_results_revised/"
+    assert tracked_files, "Esperava artefatos existentes em paper_1_results_revised/"
     hashes_before = {
         str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in tracked_files
     }
 
-    with pytest.raises(ValueError, match="psa_v2_experiment_context_v4|incompatível|v5"):
-        load_experiment_context(context_dir)
+    manifest_path = context_dir / "experiment_context.json"
+    schema_version = json.loads(manifest_path.read_text(encoding="utf-8")).get("schema_version")
+    if schema_version == "psa_v2_experiment_context_v5":
+        loaded_ctx = load_experiment_context(context_dir)
+        assert loaded_ctx.schema_version == "psa_v2_experiment_context_v5"
+        loaded_pipes = load_pipelines(pipelines_dir, require_binding=True)
+        assert loaded_pipes
+    else:
+        with pytest.raises(ValueError, match="psa_v2_experiment_context_v4|incompatível|v5"):
+            load_experiment_context(context_dir)
 
-    with pytest.raises(ValueError, match="psa_v2_model_binding_v4|incompatível|v5"):
-        load_pipelines(pipelines_dir, require_binding=True)
+        with pytest.raises(ValueError, match="psa_v2_model_binding_v4|incompatível|v5"):
+            load_pipelines(pipelines_dir, require_binding=True)
 
     hashes_after = {
         str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in tracked_files

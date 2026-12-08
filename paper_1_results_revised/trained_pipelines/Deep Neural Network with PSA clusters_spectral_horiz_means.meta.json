@@ -1,7 +1,7 @@
 {
   "binding_schema_version": "psa_v2_model_binding_v5",
   "context_schema_version": "psa_v2_experiment_context_v5",
-  "context_hash": "ec5f6dfa48595a4ea5db2e410cf07190fc627c288c82466f6db247821286532d",
+  "context_hash": "ebe75bcca7fa1f633d540b9b743534a556039dea655c7c40f540cef99755012b",
   "publication_version": "v0005",
   "analysis_magnitude_column": "gcmt_mw",
   "model_num_features": [

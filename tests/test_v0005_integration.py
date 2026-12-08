@@ -443,7 +443,9 @@ def test_maintained_docs_aligned_and_legacy_monolith_removed():
 
 
 def test_existing_v2_scientific_results_preserved_readonly_and_rejected():
-    """Artefatos v2 existentes permanecem intactos no disco e são rejeitados com ValueError."""
+    """Artefatos existentes em paper_1_results_revised/ permanecem intactos e respeitam o contrato v5."""
+    import json
+
     from evaluation import load_pipelines
 
     results_root = REPO_ROOT / "paper_1_results_revised"
@@ -452,14 +454,22 @@ def test_existing_v2_scientific_results_preserved_readonly_and_rejected():
     tracked_files = sorted(
         p for p in [*context_dir.rglob("*"), *pipelines_dir.rglob("*")] if p.is_file()
     )
-    assert tracked_files, "Esperava artefatos v2 existentes em paper_1_results_revised/"
+    assert tracked_files, "Esperava artefatos existentes em paper_1_results_revised/"
     hashes_before = {str(p): _sha256(p) for p in tracked_files}
 
-    with pytest.raises(ValueError, match="psa_v2_experiment_context_v[34]|incompatível|v5"):
-        load_experiment_context(context_dir)
+    manifest_path = context_dir / "experiment_context.json"
+    schema_version = json.loads(manifest_path.read_text(encoding="utf-8")).get("schema_version")
+    if schema_version == "psa_v2_experiment_context_v5":
+        loaded_ctx = load_experiment_context(context_dir)
+        assert loaded_ctx.schema_version == "psa_v2_experiment_context_v5"
+        loaded_pipes = load_pipelines(pipelines_dir, require_binding=True)
+        assert loaded_pipes
+    else:
+        with pytest.raises(ValueError, match="psa_v2_experiment_context_v[34]|incompatível|v5"):
+            load_experiment_context(context_dir)
 
-    with pytest.raises(ValueError, match="psa_v2_model_binding_v[34]|incompatível|v5"):
-        load_pipelines(pipelines_dir, require_binding=True)
+        with pytest.raises(ValueError, match="psa_v2_model_binding_v[34]|incompatível|v5"):
+            load_pipelines(pipelines_dir, require_binding=True)
 
     hashes_after = {str(p): _sha256(p) for p in tracked_files}
     assert hashes_before == hashes_after

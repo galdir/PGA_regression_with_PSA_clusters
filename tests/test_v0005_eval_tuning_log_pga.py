@@ -570,7 +570,7 @@ def test_get_tuned_params_rejects_legacy_and_malformed_json(
 
 
 def test_get_tuned_params_rejects_existing_legacy_tuning_files_readonly():
-    """Leitura somente-leitura dos tuning_results_*.json existentes em paper_1_results_revised é rejeitada."""
+    """Leitura somente-leitura dos tuning_results_*.json existentes em paper_1_results_revised valida o contrato atual ou rejeita legado."""
     import main as main_module
 
     results_dir = Path("paper_1_results_revised")
@@ -580,8 +580,15 @@ def test_get_tuned_params_rejects_existing_legacy_tuning_files_readonly():
     for model_key in ("rf", "xgb", "dnn"):
         json_path = results_dir / f"tuning_results_{model_key}.json"
         if json_path.is_file():
-            with pytest.raises(ValueError, match="tuning|neg_log_rmse|reexec"):
-                main_module._get_tuned_params(model_key, results_dir)
+            raw_before = json_path.read_bytes()
+            payload = json.loads(raw_before.decode("utf-8"))
+            if isinstance(payload, dict) and payload.get("objective_metric") == "neg_log_rmse":
+                params = main_module._get_tuned_params(model_key, results_dir)
+                assert params == payload["best_params"]
+            else:
+                with pytest.raises(ValueError, match="tuning|neg_log_rmse|reexec"):
+                    main_module._get_tuned_params(model_key, results_dir)
+            assert json_path.read_bytes() == raw_before
 
 
 def test_main_error_analysis_uses_hypocentral_distance(
