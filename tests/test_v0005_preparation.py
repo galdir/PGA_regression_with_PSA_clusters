@@ -768,7 +768,11 @@ def test_prepare_data_v2_lof_removes_synthetic_outlier_in_new_space_only_from_tr
         use_v2=True,
         pga_path=str(pga_path),
         psa_v2_dir=str(psa_dir),
-        prep_config={"representations": ["spectral_means"], "k_values": {"spectral_means": 1}},
+        prep_config={
+            "representations": ["spectral_means"],
+            "k_values": {"spectral_means": 1},
+            "use_lof": True,
+        },
     )
 
     assert res.train_pre_lof_df is not None
@@ -831,7 +835,7 @@ def test_use_lof_global_default_and_strict_boolean_validation(tmp_path: Path):
     """Valida USE_LOF_OUTLIER_REMOVAL padrão e rejeição estrita de use_lof não-booleano antes de I/O."""
     import config
 
-    assert config.USE_LOF_OUTLIER_REMOVAL is True
+    assert config.USE_LOF_OUTLIER_REMOVAL is False
     assert isinstance(config.USE_LOF_OUTLIER_REMOVAL, bool)
 
     missing_pga = str(tmp_path / "missing_pga.csv")
@@ -909,16 +913,25 @@ def test_use_lof_false_preserves_train_records_profiles_clusters_and_summary(
         pd.testing.assert_frame_equal(res_off.profiles[rep], res_on.profiles[rep])
     assert len(res_off.train_df) > len(res_on.train_df)
 
-    # Herança de config.USE_LOF_OUTLIER_REMOVAL quando omitido em prep_config
-    monkeypatch.setattr(config, "USE_LOF_OUTLIER_REMOVAL", False)
-    res_inherited = prepare_data(
+    # Herança de config.USE_LOF_OUTLIER_REMOVAL quando omitido em prep_config (padrão False e override True)
+    res_inherited_default = prepare_data(
         use_v2=True,
         pga_path=str(pga_path),
         psa_v2_dir=str(psa_dir),
         prep_config=base_cfg,
     )
-    assert res_inherited.diagnostics["config"]["use_lof"] is False
-    assert res_inherited.diagnostics["counts"]["lof_removed_records"] == 0
+    assert res_inherited_default.diagnostics["config"]["use_lof"] is False
+    assert res_inherited_default.diagnostics["counts"]["lof_removed_records"] == 0
+
+    monkeypatch.setattr(config, "USE_LOF_OUTLIER_REMOVAL", True)
+    res_inherited_true = prepare_data(
+        use_v2=True,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config=base_cfg,
+    )
+    assert res_inherited_true.diagnostics["config"]["use_lof"] is True
+    assert res_inherited_true.diagnostics["counts"]["lof_removed_records"] > 0
 
     # Resumo com use_lof=False e run_split=True
     summary_off = format_preparation_summary(res_off)

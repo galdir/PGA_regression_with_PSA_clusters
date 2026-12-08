@@ -16,7 +16,9 @@ Pré-requisitos e entradas
   (``known_stations_mw_stratified_v3``, com ``seismic_id`` como identidade de
   Evento/grupo, cobertura dos extremos globais de ``gcmt_mw`` no treino pré-LOF
   em escopo de interpolação em magnitude — sem avaliar extrapolação fora dessa
-  faixa nem estabilidade entre múltiplos splits — e perfis/clusters calculados
+  faixa nem estabilidade entre múltiplos splits —, com LOF desativado por padrão
+  via ``config.USE_LOF_OUTLIER_REMOVAL = False`` conforme o ADR 0007,
+  sobrescrevível por ``prep_config["use_lof"]``, e perfis/clusters calculados
   apenas com o histórico de treino pré-LOF). Consulte o guia canônico em
   ``data_preparation.py`` (e o ADR 0004) para detalhes do protocolo, restrições
   e critérios lexicográficos.
@@ -239,8 +241,14 @@ def _print_preparation_summary(prepared: PreparedData) -> None:
     print(format_preparation_summary(prepared))
     df_train = prepared.train_df
     if df_train is not None and "depth_cat" in df_train.columns:
+        use_lof = (prepared.diagnostics.get("config") or {}).get(
+            "use_lof", config.USE_LOF_OUTLIER_REMOVAL
+        )
+        depth_label = (
+            "treino pós-LOF" if use_lof else "treino, LOF desativado"
+        )
         print(
-            f"   -> Categorias de Profundidade (treino pós-LOF):\n"
+            f"   -> Categorias de Profundidade ({depth_label}):\n"
             f"{df_train['depth_cat'].value_counts().to_string()}"
         )
 
@@ -326,7 +334,9 @@ def run_training_pipeline(
     Parâmetros
     ----------
     pga_path, psa_v2_dir, prep_config, random_state:
-        Sobrescritas opcionais encaminhadas para ``prepare_data(use_v2=True)``.
+        Sobrescritas opcionais encaminhadas para ``prepare_data(use_v2=True)``
+        (incluindo ``prep_config["use_lof"]`` como booleano estrito; padrão
+        herdado de ``config.USE_LOF_OUTLIER_REMOVAL = False``, ADR 0007).
     results_dir, trained_pipelines_dir, context_dir:
         Diretórios de saída para métricas, pipelines vinculados e ``ExperimentContext``.
     cluster_cols:

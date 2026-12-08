@@ -75,6 +75,7 @@ def _make_training_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
     cfg = {
         "target_test_ratio": 0.2,
         "lof_n_neighbors": 3,
+        "use_lof": True,
         "k_values": {
             "spectral_coefs": 2,
             "spectral_means": 2,
@@ -85,11 +86,16 @@ def _make_training_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
     return pga_path, psa_dir, cfg
 
 
-def _assert_protocol_summary_stdout(stdout: str) -> None:
-    """Confere que o resumo impresso expõe protocolo, objetivos, LOF e estratos."""
+def _assert_protocol_summary_stdout(stdout: str, *, use_lof: bool = True) -> None:
+    """Confere que o resumo impresso expõe protocolo, objetivos, estado do LOF e estratos."""
     assert "known_stations_mw_stratified_v3" in stdout
-    assert "Pré-LOF" in stdout or "pré-LOF" in stdout
-    assert "Pós-LOF" in stdout or "pós-LOF" in stdout
+    if use_lof:
+        assert "Pré-LOF" in stdout or "pré-LOF" in stdout
+        assert "Pós-LOF" in stdout or "pós-LOF" in stdout
+    else:
+        assert "LOF: desativado" in stdout
+        assert "pós-LOF" not in stdout
+        assert "Pós-LOF" not in stdout
     assert "max_record_stratum_dev" in stdout
     assert "total_event_dev" in stdout
     assert "Mw <= 6.08" in stdout
@@ -206,7 +212,9 @@ def test_training_seam1_uses_prepare_data_v2_gcmt_mw_seismic_id_and_shared_parti
     assert (results_dir / "experiments_results.csv").is_file()
     assert (context_dir / "experiment_context.json").is_file()
 
-    _assert_protocol_summary_stdout(capsys.readouterr().out)
+    train_stdout = capsys.readouterr().out
+    _assert_protocol_summary_stdout(train_stdout, use_lof=True)
+    assert "Categorias de Profundidade (treino pós-LOF):" in train_stdout
 
 
 def test_tuning_seam2_uses_prepare_data_v2_gcmt_mw_seismic_id_and_consistent_split(
@@ -318,7 +326,7 @@ def test_tuning_seam2_uses_prepare_data_v2_gcmt_mw_seismic_id_and_consistent_spl
         assert min(item["analysis_mag"]) <= 6.08
         assert max(item["analysis_mag"]) > 7.2
 
-    _assert_protocol_summary_stdout(capsys.readouterr().out)
+    _assert_protocol_summary_stdout(capsys.readouterr().out, use_lof=True)
 
     assert recorded[0]["cat_cols"] == []
     assert recorded[1]["cat_cols"] == ["clusters_spectral_means"]
@@ -455,3 +463,143 @@ def test_binding_seam3_save_reload_and_reject_incompatible_or_legacy(tmp_path: P
     save_pipelines({"Legacy Model": dummy_pipe}, str(legacy_dir))
     with pytest.raises(ValueError, match="histórico|vínculo"):
         load_pipelines(str(legacy_dir), experiment_context=ctx, require_binding=True)
+
+
+def test_training_and_tuning_inherit_default_use_lof_false_and_cross_rejection(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Treino e tuning herdam USE_LOF_OUTLIER_REMOVAL=False, rejeitam modelos cruzados e mantêm JSON de tuning."""
+    import json
+
+    import config
+    import main as main_module
+    import run_tuning
+
+    pga_path, psa_dir, cfg_on = _make_training_fixture(tmp_path)
+    cfg_default = {k: v for k, v in cfg_on.items() if k != "use_lof"}
+
+    train_calls: list[set[str]] = []
+
+    def surrogate_train(
+        df_train: pd.DataFrame,
+        df_test: pd.DataFrame,
+        preprocessor: Any,
+        model_name: str,
+        cluster_col: str | None,
+    ) -> Pipeline:
+        train_calls.append(set(df_train["record_id"].astype(str)))
+        pipe = Pipeline([("preprocessor", preprocessor), ("model", DummyRegressor(strategy="mean"))])
+        pipe.fit(df_train, df_train["peak_ground_acceleration"])
+        return pipe
+
+    results_off = tmp_path / "results_off"
+    pipelines_off = tmp_path / "pipelines_off"
+    context_off = tmp_path / "context_off"
+
+    out_off = main_module.run_training_pipeline(
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config=cfg_default,
+        results_dir=str(results_off),
+        trained_pipelines_dir=str(pipelines_off),
+        context_dir=str(context_off),
+        cluster_cols=["clusters_spectral_means"],
+        random_state=42,
+        train_fn=surrogate_train,
+    )
+    train_stdout = capsys.readouterr().out
+
+    prep_off = out_off["prepared"]
+    pre_lof_ids = set(prep_off.train_pre_lof_df["record_id"].astype(str))
+    assert prep_off.diagnostics["config"]["use_lof"] is False
+    assert prep_off.diagnostics["counts"]["lof_removed_records"] == 0
+    assert "EV2/STA3_01" in pre_lof_ids
+    assert set(prep_off.train_df["record_id"].astype(str)) == pre_lof_ids
+    assert all(ids == pre_lof_ids for ids in train_calls)
+    _assert_protocol_summary_stdout(train_stdout, use_lof=False)
+    assert "Categorias de Profundidade (treino, LOF desativado):" in train_stdout
+    assert "treino pós-LOF" not in train_stdout
+
+    # Tuning herda use_lof=False e gera JSON sem chave use_lof
+    tuning_calls: list[set[str]] = []
+
+    class _FakeStudy:
+        def __init__(self, best_value: float, best_params: dict[str, Any]):
+            self.best_value = best_value
+            self.best_params = best_params
+
+    def fake_rf_tuner(
+        X_train: pd.DataFrame,
+        y_train: pd.Series,
+        groups: pd.Series,
+        preprocessor: Any,
+        n_trials: int = 10,
+        random_state: int = 42,
+    ) -> _FakeStudy:
+        tuning_calls.append(set(X_train["record_id"].astype(str)))
+        return _FakeStudy(-1.1, {"n_estimators": 50})
+
+    tuning_out = run_tuning.run_tuning_flow(
+        model="rf",
+        cluster="none",
+        trials=5,
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config=cfg_default,
+        results_dir=str(results_off),
+        random_state=42,
+        tuners={"rf": fake_rf_tuner},
+    )
+    tuning_stdout = capsys.readouterr().out
+
+    assert tuning_out["prepared"].diagnostics["config"]["use_lof"] is False
+    assert tuning_out["prepared"].diagnostics["counts"]["lof_removed_records"] == 0
+    assert tuning_calls == [pre_lof_ids]
+    _assert_protocol_summary_stdout(tuning_stdout, use_lof=False)
+
+    tuning_payload = json.loads((results_off / "tuning_results_rf.json").read_text(encoding="utf-8"))
+    assert set(tuning_payload.keys()) == {
+        "objective_metric",
+        "best_score_neg_log_rmse",
+        "best_params",
+    }
+    assert "use_lof" not in tuning_payload
+    assert main_module._get_tuned_params("rf", results_off) == {"n_estimators": 50}
+    monkeypatch.setattr(config, "USE_LOF_OUTLIER_REMOVAL", True)
+    assert main_module._get_tuned_params("rf", results_off) == {"n_estimators": 50}
+    monkeypatch.setattr(config, "USE_LOF_OUTLIER_REMOVAL", False)
+
+    def _assert_cross_rejected(prep_cfg: dict[str, Any], saved_dir: Path, tag: str) -> None:
+        with pytest.raises(ValueError, match="context_hash"):
+            main_module.run_training_pipeline(
+                pga_path=str(pga_path),
+                psa_v2_dir=str(psa_dir),
+                prep_config=prep_cfg,
+                results_dir=str(tmp_path / f"results_{tag}"),
+                trained_pipelines_dir=str(saved_dir),
+                context_dir=str(tmp_path / f"context_{tag}"),
+                cluster_cols=["clusters_spectral_means"],
+                random_state=42,
+                load_existing=True,
+                generate_plots=False,
+            )
+
+    # Rejeição cruzada: modelo salvo com use_lof=False é rejeitado sob use_lof=True
+    _assert_cross_rejected(cfg_on, pipelines_off, "cross_1")
+
+    # Rejeição cruzada inversa: modelo salvo com use_lof=True é rejeitado sob use_lof=False
+    pipelines_on = tmp_path / "pipelines_on"
+    main_module.run_training_pipeline(
+        pga_path=str(pga_path),
+        psa_v2_dir=str(psa_dir),
+        prep_config=cfg_on,
+        results_dir=str(tmp_path / "results_on"),
+        trained_pipelines_dir=str(pipelines_on),
+        context_dir=str(tmp_path / "context_on"),
+        cluster_cols=["clusters_spectral_means"],
+        random_state=42,
+        train_fn=surrogate_train,
+    )
+    _assert_cross_rejected(cfg_default, pipelines_on, "cross_2")

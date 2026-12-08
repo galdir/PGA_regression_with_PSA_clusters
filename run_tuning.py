@@ -16,7 +16,9 @@ Pré-requisitos e entradas
   compartilhando o protocolo estratificado por ``gcmt_mw`` em estações
   conhecidas (``known_stations_mw_stratified_v3``, com cobertura dos extremos
   globais de ``gcmt_mw`` no treino pré-LOF em escopo de interpolação em
-  magnitude), remoção de outliers (LOF) e perfis/clusters exclusivos de treino
+  magnitude), política de LOF (desativada por padrão via
+  ``config.USE_LOF_OUTLIER_REMOVAL = False``, ADR 0007, com sobrescrita opcional
+  em ``prep_config["use_lof"]``) e perfis/clusters exclusivos de treino
   do fluxo principal (``main.py``). Consulte o guia canônico em
   ``data_preparation.py`` (e o ADR 0004) para detalhes do protocolo, restrições
   e critérios lexicográficos.
@@ -165,7 +167,11 @@ def run_tuning_flow(
     trials:
         Número máximo de iterações; quando omitido, usa o padrão do modelo.
     pga_path, psa_v2_dir, prep_config, random_state:
-        Sobrescritas opcionais encaminhadas para ``prepare_data(use_v2=True)``.
+        Sobrescritas opcionais encaminhadas para ``prepare_data(use_v2=True)``
+        (incluindo ``prep_config["use_lof"]`` como booleano estrito; padrão
+        herdado de ``config.USE_LOF_OUTLIER_REMOVAL = False``, ADR 0007).
+        Os arquivos ``tuning_results_*.json`` mantêm o formato atual sem
+        registrar ou validar ``use_lof``.
     results_dir:
         Diretório onde ``tuning_results_<modelo>[_<cluster>].json`` será gravado.
     tuners:

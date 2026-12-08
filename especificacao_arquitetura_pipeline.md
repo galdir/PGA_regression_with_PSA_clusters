@@ -24,8 +24,9 @@ Todos os consumidores mantidos (`main.py`, `run_tuning.py`, `generate_figures.py
 * **Guia canônico**: Consulte `data_preparation.py` (e o ADR 0004) para os limites dos quatro estratos, a política de cobertura de extremos de `gcmt_mw`, os seis critérios lexicográficos sobre `config.V2_TARGET_TEST_RATIO = 0.2` (`1/5`), a certificação via `scipy.optimize.milp` e o desempate determinístico com `PCG64(config.RANDOM_STATE)`.
 
 ### 3.3. Tratamento de Outliers (LOF)
-* **Algoritmo**: Local Outlier Factor (LOF) com 200 vizinhos (`config.V2_LOF_N_NEIGHBORS = 200`) e contaminação de `0.001` sobre `config.V2_OUTLIER_FEATURES` (usando `gcmt_mw`).
-* **Aplicação**: Aplicado **exclusivamente sobre `train_df`**. Não redefine o histórico elegível de treino (`train_pre_lof_df`), não refaz o split e não remove observações de `test_df`.
+* **Política padrão (ADR 0007)**: Desativado por padrão via `config.USE_LOF_OUTLIER_REMOVAL = False` (com sobrescrita booleana estrita opcional via `prep_config["use_lof"]`). Quando desativado, `train_df` preserva integralmente todos os registros de `train_pre_lof_df` (`lof_removed_records == 0`, `history_policy["lof_applied_to"] == "none"`).
+* **Algoritmo (quando ativado com `use_lof=True`)**: Local Outlier Factor (LOF) com 200 vizinhos (`config.V2_LOF_N_NEIGHBORS = 200`) e contaminação de `0.001` sobre `config.V2_OUTLIER_FEATURES` (usando `gcmt_mw`).
+* **Aplicação**: Quando ativo, é aplicado **exclusivamente sobre `train_df`**. Não redefine o histórico elegível de treino (`train_pre_lof_df`), não refaz o split e não remove observações de `test_df`.
 
 ### 3.4. Processamento de Sinais PSA e Clusterização
 Os perfis espectrais são construídos exclusivamente a partir dos `record_id` elegíveis de `train_pre_lof_df`:
@@ -47,7 +48,7 @@ Os perfis espectrais são construídos exclusivamente a partir dos `record_id` e
    * Produz um único mapa `station_key -> cluster_id` por representação, aplicado a `train_df` e `test_df`. Estação sem rótulo no mapa de treino gera erro explícito (sem consultar PSA de teste).
 
 ## 4. Persistência, Avaliação e Limites Metodológicos
-* `ExperimentContext` (`experiment_context.json` sob esquema `psa_v2_experiment_context_v5`, `support_counts.csv`, `profile_<rep>.csv`) registra hashes dos 7 insumos, `model_num_features`, `outlier_features`, `clustering_policy`, configuração, grade, IDs do split, `magnitude_envelope`, `invariants` (`test_mw_within_train_envelope`), política de histórico, metadados por representação (`profile_method`) e mapas vinculados.
+* `ExperimentContext` (`experiment_context.json` sob esquema `psa_v2_experiment_context_v5`, `support_counts.csv`, `profile_<rep>.csv`) registra hashes dos 7 insumos, `model_num_features`, `outlier_features`, `clustering_policy`, configuração (incluindo `use_lof`), grade, IDs do split, `magnitude_envelope`, `invariants` (`test_mw_within_train_envelope`), política de histórico (`lof_applied_to`: `"none"` ou `"train_regression_only"`), metadados por representação (`profile_method`) e mapas vinculados.
 * Os pipelines são salvos localmente (`.joblib` / `.keras`) com vínculo `.meta.json` sob esquema `psa_v2_model_binding_v5` (`save_pipelines` / `load_pipelines`, incluindo `model_num_features`, `clustering_policy`, `magnitude_envelope_policy` e `train_pre_lof_mw_range`), rejeitando artefatos legados ou de protocolos/esquemas anteriores (`v1`/`v2`/`v3`/`v4`, como os resultados históricos em `./paper_1_results_revised/`).
 * **Limites metodológicos**: O split externo avalia novos Eventos em estações conhecidas dentro da faixa de `gcmt_mw` coberta pelo treino pré-LOF (**escopo de interpolação em magnitude**: não avalia extrapolação fora dessa faixa) por meio de uma **única partição** estratificada (não demonstra generalização para estações nunca observadas nem estabilidade entre splits); a validação interna por fold de tuning e o pré-processamento interno da DNN permanecem separados desta etapa. Consulte o guia canônico em `data_preparation.py`.
 * **Reprodutibilidade**: Seeds fixadas globalmente (`config.RANDOM_STATE = 42`) e verificadas por `python test_determinism.py`.

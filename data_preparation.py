@@ -94,8 +94,13 @@ Saída e efeitos observáveis
   ``42``) e prefere treino quando todos os seis ótimos são preservados. A
   quantidade de Eventos de teste decorre da otimização; informar
   ``test_event_count`` na configuração v2 levanta ``ValueError`` (inclusive com
-  ``run_split=False`` ou valor nulo). O LOF atua apenas sobre ``train_df``, sem
-  refazer o split nem alterar ``train_pre_lof_df`` ou ``test_df``.
+  ``run_split=False`` ou valor nulo). Por padrão, a remoção de outliers com LOF
+  vem desativada (``config.USE_LOF_OUTLIER_REMOVAL = False``, ADR 0007), de modo
+  que ``train_df`` preserva todos os Registros de ``train_pre_lof_df``; quando
+  ativado explicitamente via ``config.USE_LOF_OUTLIER_REMOVAL = True`` ou
+  ``prep_config={"use_lof": True}`` (booleano estrito), o LOF atua apenas sobre
+  ``train_df``, sem refazer o split nem alterar ``train_pre_lof_df`` ou
+  ``test_df``.
 - **Política de máscara e histórico pré-LOF**: os perfis espectrais usam apenas
   os ``record_id`` elegíveis de ``train_pre_lof_df`` na faixa nominal inclusiva
   de ``0,1`` a ``2,0`` s (380 pontos em ``v0005``, sem interpolação). Em cada
@@ -211,7 +216,11 @@ def prepare_data(
     estações conhecidas, histórico pré-LOF, perfis espectrais e mapas
     ``station_key -> cluster_id``.
 
-    Levanta ``ValueError`` se ``use_v2=False`` ou se ``psa_path`` for informado.
+    Aceita ``prep_config["use_lof"]`` (booleano estrito; padrão herdado de
+    ``config.USE_LOF_OUTLIER_REMOVAL = False``, ADR 0007) para controlar a
+    remoção de outliers com LOF sobre ``train_df``.
+    Levanta ``ValueError`` se ``use_v2=False``, se ``psa_path`` for informado
+    ou se ``use_lof`` não for booleano estrito.
     """
     if use_v2 is False:
         raise ValueError(

@@ -437,6 +437,7 @@ def test_figures_seam3_requires_compatible_model_binding_and_rejects_legacy(
             "regionalization": noop,
         },
     )
+    assert res["prepared"].diagnostics["config"]["use_lof"] is False
     assert set(res["pipelines"].keys()) == {
         "Random Forest",
         "Random Forest with PSA clusters_spectral_horiz_means",
@@ -456,6 +457,27 @@ def test_figures_seam3_requires_compatible_model_binding_and_rejects_legacy(
             results_dir=tmp_path / "res_legacy",
             figures_dir=tmp_path / "res_legacy" / "figures",
             trained_pipelines_dir=legacy_dir,
+            random_state=42,
+            world_gdf=_StubWorldGDF(),
+            load_models=True,
+            plot_handlers={
+                "eda": noop,
+                "psa": noop,
+                "clustering": noop,
+                "regression": noop,
+                "regionalization": noop,
+            },
+        )
+
+    # Artefato vinculado a política de LOF oposta deve ser rejeitado por context_hash
+    with pytest.raises(ValueError, match="context_hash"):
+        gf.run_figures_pipeline(
+            pga_path=pga_path_a,
+            psa_v2_dir=psa_dir_a,
+            prep_config={**cfg, "use_lof": True},
+            results_dir=tmp_path / "res_lof_mismatch",
+            figures_dir=tmp_path / "res_lof_mismatch" / "figures",
+            trained_pipelines_dir=bound_dir,
             random_state=42,
             world_gdf=_StubWorldGDF(),
             load_models=True,

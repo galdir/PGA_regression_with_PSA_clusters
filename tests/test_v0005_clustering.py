@@ -487,6 +487,7 @@ def test_clustering_seam2_missing_support_error_and_pre_lof_history(tmp_path: Pa
         prep_config={
             "target_test_ratio": 0.2,
             "lof_n_neighbors": 5,
+            "use_lof": True,
             "k_values": {"spectral_means": 2},
         },
     )

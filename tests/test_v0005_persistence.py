@@ -83,6 +83,7 @@ def _make_controlled_experiment(tmp_path: Path) -> tuple[Any, Path, Path]:
     cfg = {
         "target_test_ratio": 0.2,
         "lof_n_neighbors": 3,
+        "use_lof": True,
         "k_values": {
             "spectral_coefs": 2,
             "spectral_means": 2,

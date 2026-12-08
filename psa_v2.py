@@ -1284,7 +1284,8 @@ def prepare_v2_population(
         Dicionário opcional de configuração com chaves ``'pga_path'``,
         ``'psa_v2_dir'``, ``'random_state'``, ``'run_split'`` (padrão ``True``),
         ``'target_test_ratio'`` (padrão ``0.2``), ``'use_lof'`` (booleano
-        estrito; padrão herdado de ``config.USE_LOF_OUTLIER_REMOVAL``),
+        estrito; padrão herdado de ``config.USE_LOF_OUTLIER_REMOVAL = False``,
+        ADR 0007),
         ``'lof_n_neighbors'`` (padrão ``200``), ``'run_clusters'``,
         ``'representations'``, ``'k_values'`` e ``'period_range'`` (padrão
         ``(0.1, 2.0)``).

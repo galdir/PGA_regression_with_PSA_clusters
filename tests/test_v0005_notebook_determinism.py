@@ -101,6 +101,8 @@ def test_determinism_seam1_passes_for_equivalent_v2_runs(
     assert result["protocol_id"] == "known_stations_mw_stratified_v3"
     stdout = capsys.readouterr().out
     assert "known_stations_mw_stratified_v3" in stdout
+    assert "LOF: desativado" in stdout
+    assert "pós-LOF" not in stdout
 
 
 def test_determinism_seam1_propagates_failure_on_divergence_and_nonzero_exit(
@@ -311,6 +313,8 @@ def test_notebook_seam2_executes_preparation_and_context_with_surrogate_training
     )
     stdout = capsys.readouterr().out
     assert "known_stations_mw_stratified_v3" in stdout
+    assert "LOF: desativado" in stdout
+    assert "pós-LOF" not in stdout
     assert set(df_train_clean["seismic_id"]).isdisjoint(set(df_test["seismic_id"]))
     assert loaded_context.context_hash == namespace["experiment_context"].context_hash
     assert "V2_MODEL_NUM_FEATURES" in dir(namespace["config"])
