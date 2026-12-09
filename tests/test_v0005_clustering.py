@@ -264,7 +264,6 @@ def test_clustering_seam1_grid_valid_trios_formulas_and_h1_h2_symmetry(tmp_path:
         "spectral_coefs": 2,
         "spectral_means": 2,
         "spectral_horiz_means": 2,
-        "spectral_vert_means": 2,
     }
     res = prepare_data(
         cluster_col="all",
@@ -326,7 +325,6 @@ def test_clustering_seam1_grid_valid_trios_formulas_and_h1_h2_symmetry(tmp_path:
         for rep, y_arr in (
             ("spectral_means", np.asarray(y_m, dtype=np.float64)),
             ("spectral_horiz_means", np.asarray(y_h, dtype=np.float64)),
-            ("spectral_vert_means", np.asarray(y_v, dtype=np.float64)),
         ):
             beta, _, _, _ = np.linalg.lstsq(x_j, y_arr, rcond=None)
             resid = y_arr - x_j @ beta
@@ -362,7 +360,7 @@ def test_clustering_seam1_grid_valid_trios_formulas_and_h1_h2_symmetry(tmp_path:
     )
     assert res_swapped.profiles is not None
     assert res_swapped.cluster_maps is not None
-    for rep in ("spectral_coefs", "spectral_means", "spectral_horiz_means", "spectral_vert_means"):
+    for rep in ("spectral_coefs", "spectral_means", "spectral_horiz_means"):
         pd.testing.assert_frame_equal(res.profiles[rep], res_swapped.profiles[rep])
         assert res.cluster_maps[rep] == res_swapped.cluster_maps[rep]
 
@@ -586,7 +584,6 @@ def test_clustering_seam3_test_independence_shared_station_reproducibility_and_m
             "spectral_coefs": 2,
             "spectral_means": 2,
             "spectral_horiz_means": 2,
-            "spectral_vert_means": 2,
         },
     }
 
@@ -633,7 +630,6 @@ def test_clustering_seam3_test_independence_shared_station_reproducibility_and_m
         ("spectral_coefs", "clusters_spectral_coefs"),
         ("spectral_means", "clusters_spectral_means"),
         ("spectral_horiz_means", "clusters_spectral_horiz_means"),
-        ("spectral_vert_means", "clusters_spectral_vert_means"),
     ):
         pd.testing.assert_frame_equal(res_a1.profiles[rep], res_b.profiles[rep])
         pd.testing.assert_series_equal(res_a1.train_df[col], res_b.train_df[col])
@@ -701,7 +697,6 @@ def test_clustering_seam4_snapshot_v0005_380_points_k_and_reproducibility():
         "clusters_spectral_coefs",
         "clusters_spectral_means",
         "clusters_spectral_horiz_means",
-        "clusters_spectral_vert_means",
     ):
         assert col in res1.train_df.columns
         assert col in res1.test_df.columns
@@ -813,7 +808,7 @@ def test_spectral_coefs_scale_invariance_and_s2s_pga_independence(tmp_path: Path
         tmp_path / "s2", pga_rows=pga_rows_2, periods=periods, spectra_by_series=spectra_scaled
     )
 
-    cfg = {"target_test_ratio": 0.2, "k_values": {r: 2 for r in ("spectral_coefs", "spectral_means", "spectral_horiz_means", "spectral_vert_means")}}
+    cfg = {"target_test_ratio": 0.2, "k_values": {r: 2 for r in ("spectral_coefs", "spectral_means", "spectral_horiz_means")}}
     res1 = prepare_data(cluster_col="all", use_v2=True, pga_path=str(pga_1), psa_v2_dir=str(psa_1), random_state=42, prep_config=cfg)
     res2 = prepare_data(cluster_col="all", use_v2=True, pga_path=str(pga_2), psa_v2_dir=str(psa_2), random_state=42, prep_config=cfg)
 
@@ -823,11 +818,9 @@ def test_spectral_coefs_scale_invariance_and_s2s_pga_independence(tmp_path: Path
     assert np.allclose(res1.profiles["spectral_coefs"]["STA1"].to_numpy(), np.log(2.0), rtol=1e-12)
     assert np.allclose(res1.profiles["spectral_coefs"]["STA2"].to_numpy(), np.log(0.5), rtol=1e-12)
 
-    # Recuperação exata do efeito de sítio ortogonal (+0.3 em STA1, -0.3 em STA2) em spectral_vert_means;
-    # como ln(H) = ln(V) + ln(hv) e ln(hv) também é ortogonal (±ln 2), os três perfis δS2S recuperam
+    # Recuperação exata do efeito de sítio ortogonal (+0.3 em STA1, -0.3 em STA2) em δS2S;
+    # como ln(H) = ln(V) + ln(hv) e ln(hv) também é ortogonal (±ln 2), os perfis δS2S recuperam
     # exatamente a diferença de sítio após descontar as covariáveis GMPE.
-    assert np.allclose(res1.profiles["spectral_vert_means"]["STA1"].to_numpy(), 0.3, rtol=1e-12, atol=1e-12)
-    assert np.allclose(res1.profiles["spectral_vert_means"]["STA2"].to_numpy(), -0.3, rtol=1e-12, atol=1e-12)
     assert np.allclose(res1.profiles["spectral_horiz_means"]["STA1"].to_numpy(), 0.3 + np.log(2.0), rtol=1e-12, atol=1e-12)
     assert np.allclose(res1.profiles["spectral_horiz_means"]["STA2"].to_numpy(), -0.3 + np.log(0.5), rtol=1e-12, atol=1e-12)
     assert np.allclose(
@@ -843,7 +836,7 @@ def test_spectral_coefs_scale_invariance_and_s2s_pga_independence(tmp_path: Path
     )
     res3 = prepare_data(cluster_col="all", use_v2=True, pga_path=str(pga_3), psa_v2_dir=str(psa_3), random_state=42, prep_config=cfg)
     assert res3.profiles is not None
-    for rep in ("spectral_coefs", "spectral_means", "spectral_horiz_means", "spectral_vert_means"):
+    for rep in ("spectral_coefs", "spectral_means", "spectral_horiz_means"):
         pd.testing.assert_frame_equal(res1.profiles[rep], res3.profiles[rep])
     assert res1.cluster_maps == res3.cluster_maps
 
@@ -1015,11 +1008,11 @@ def test_rank_deficient_ols_deterministic_under_row_reordering(tmp_path: Path):
     pga_2, psa_2 = _build_custom_v2_fixture(
         tmp_path / "ord2", pga_rows=list(reversed(pga_rows)), periods=periods, spectra_by_series=spectra
     )
-    cfg = {"target_test_ratio": 0.2, "k_values": {r: 2 for r in ("spectral_coefs", "spectral_means", "spectral_horiz_means", "spectral_vert_means")}}
+    cfg = {"target_test_ratio": 0.2, "k_values": {r: 2 for r in ("spectral_coefs", "spectral_means", "spectral_horiz_means")}}
     res1 = prepare_data(cluster_col="all", use_v2=True, pga_path=str(pga_1), psa_v2_dir=str(psa_1), random_state=42, prep_config=cfg)
     res2 = prepare_data(cluster_col="all", use_v2=True, pga_path=str(pga_2), psa_v2_dir=str(psa_2), random_state=42, prep_config=cfg)
     assert res1.profiles is not None and res2.profiles is not None
-    for rep in ("spectral_coefs", "spectral_means", "spectral_horiz_means", "spectral_vert_means"):
+    for rep in ("spectral_coefs", "spectral_means", "spectral_horiz_means"):
         pd.testing.assert_frame_equal(res1.profiles[rep], res2.profiles[rep])
 
 

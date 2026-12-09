@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from sklearn.cluster import KMeans
+from sklearn.decomposition import PCA
 
 import config
 from known_station_split import (
@@ -52,13 +53,11 @@ REP_PROFILE_METHODS: dict[str, str] = {
     "spectral_coefs": "log_hv_geometric_mean",
     "spectral_means": "gmpe_ols_s2s_residual",
     "spectral_horiz_means": "gmpe_ols_s2s_residual",
-    "spectral_vert_means": "gmpe_ols_s2s_residual",
 }
 S2S_REPRESENTATIONS: frozenset[str] = frozenset(
     {
         "spectral_means",
         "spectral_horiz_means",
-        "spectral_vert_means",
     }
 )
 
@@ -66,12 +65,17 @@ CLUSTER_COL_TO_REP: dict[str, str] = {
     "clusters_spectral_coefs": "spectral_coefs",
     "clusters_spectral_means": "spectral_means",
     "clusters_spectral_horiz_means": "spectral_horiz_means",
-    "clusters_spectral_vert_means": "spectral_vert_means",
 }
 REP_TO_CLUSTER_COL: dict[str, str] = {
     rep: col for col, rep in CLUSTER_COL_TO_REP.items()
 }
 ALL_REPRESENTATIONS: tuple[str, ...] = tuple(CLUSTER_COL_TO_REP.values())
+SITE_ENCODING_MODES: tuple[str, ...] = ("hard_kmeans", "kmeans_dist", "wpca")
+VARIANT_ID_TO_REP_MODE: dict[str, tuple[str, str]] = {
+    **{f"clusters_{rep}": (rep, "hard_kmeans") for rep in ALL_REPRESENTATIONS},
+    **{f"kmeans_dist_{rep}": (rep, "kmeans_dist") for rep in ALL_REPRESENTATIONS},
+    **{f"wpca_{rep}": (rep, "wpca") for rep in ALL_REPRESENTATIONS},
+}
 
 # O snapshot v0005 publicado possui campos de tamanho autorreferentes em
 # execution_report.json (artifact_sizes/storage_budget) gravados após o cálculo
@@ -101,6 +105,84 @@ class PsaV2Bundle:
 
 
 @dataclass(frozen=True)
+class SiteEncodingSpec:
+    """Especificação imutável de uma variante de Codificação espectral de estação."""
+
+    variant_id: str
+    encoding_mode: str
+    representation: str
+    feature_cols: tuple[str, ...]
+    is_categorical: bool
+
+
+def build_site_encoding_spec(
+    representation: str,
+    encoding_mode: str,
+    k: int,
+) -> SiteEncodingSpec:
+    """Constrói a especificação imutável canônica para uma combinação perfil × modo.
+
+    Parâmetros
+    ----------
+    representation:
+        Nome de um dos perfis espectrais ativos (``spectral_coefs``,
+        ``spectral_means`` ou ``spectral_horiz_means``).
+    encoding_mode:
+        Modo de codificação em ``SITE_ENCODING_MODES`` (``hard_kmeans``,
+        ``kmeans_dist`` ou ``wpca``).
+    k:
+        Quantidade de clusters (para K-Means) ou componentes principais (para wPCA).
+
+    Retorno
+    -------
+    SiteEncodingSpec
+        Especificação com ``variant_id``, ``feature_cols`` ordenadas
+        (``clusters_<rep>``, ``kmdist_<rep>_c0..c{K-1}`` ou ``wpca_<rep>_pc0..pc{K-1}``)
+        e ``is_categorical``.
+
+    Exceções
+    --------
+    ValueError
+        Se ``representation``, ``encoding_mode`` ou ``k < 1`` forem inválidos.
+    """
+    if representation not in REP_TO_CLUSTER_COL:
+        raise ValueError(f"Representação espectral desconhecida: {representation!r}.")
+    if encoding_mode not in SITE_ENCODING_MODES:
+        raise ValueError(f"Modo de codificação espectral desconhecido: {encoding_mode!r}.")
+    if int(k) < 1:
+        raise ValueError(f"K deve ser >= 1; recebido {k}.")
+    k_int = int(k)
+    if encoding_mode == "hard_kmeans":
+        variant_id = f"clusters_{representation}"
+        return SiteEncodingSpec(
+            variant_id=variant_id,
+            encoding_mode=encoding_mode,
+            representation=representation,
+            feature_cols=(variant_id,),
+            is_categorical=True,
+        )
+    if encoding_mode == "kmeans_dist":
+        variant_id = f"kmeans_dist_{representation}"
+        feature_cols = tuple(f"kmdist_{representation}_c{i}" for i in range(k_int))
+        return SiteEncodingSpec(
+            variant_id=variant_id,
+            encoding_mode=encoding_mode,
+            representation=representation,
+            feature_cols=feature_cols,
+            is_categorical=False,
+        )
+    variant_id = f"wpca_{representation}"
+    feature_cols = tuple(f"wpca_{representation}_pc{i}" for i in range(k_int))
+    return SiteEncodingSpec(
+        variant_id=variant_id,
+        encoding_mode=encoding_mode,
+        representation=representation,
+        feature_cols=feature_cols,
+        is_categorical=False,
+    )
+
+
+@dataclass(frozen=True)
 class PreparedData:
     """Resultado estruturado e inspecionável da preparação v2/v0005."""
 
@@ -116,6 +198,9 @@ class PreparedData:
     profiles: dict[str, pd.DataFrame] | None = None
     support_counts: pd.DataFrame | None = None
     cluster_maps: dict[str, dict[str, int]] | None = None
+    site_encoding_specs: dict[str, SiteEncodingSpec] | None = None
+    site_encoding_maps: dict[str, dict[str, int | list[float]]] | None = None
+    wpca_explained_variance: dict[str, list[float]] | None = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -825,6 +910,25 @@ def select_eligible_sample(
     return eligible_df, exclusions_df, reason_counts
 
 
+_REMOVED_REPRESENTATION_INPUTS: frozenset[str] = frozenset(
+    {
+        "spectral_vert_means",
+        "clusters_spectral_vert_means",
+        "kmeans_dist_spectral_vert_means",
+        "wpca_spectral_vert_means",
+    }
+)
+
+
+def _reject_removed_representation(value: str) -> None:
+    """Levanta ValueError explícito se o identificador referenciar spectral_vert_means."""
+    if value in _REMOVED_REPRESENTATION_INPUTS:
+        raise ValueError(
+            f"Representação espectral removida ({value!r}): "
+            "spectral_vert_means não faz parte dos perfis ativos."
+        )
+
+
 def _resolve_requested_representations(
     cluster_col: str | None,
     cfg: dict[str, Any],
@@ -836,7 +940,9 @@ def _resolve_requested_representations(
             raise ValueError("'representations' em prep_config deve ser uma sequência.")
         resolved: list[str] = []
         for item in explicit_reps:
-            rep = CLUSTER_COL_TO_REP.get(str(item), str(item))
+            item_str = str(item)
+            _reject_removed_representation(item_str)
+            rep = CLUSTER_COL_TO_REP.get(item_str, item_str)
             if rep not in REP_TO_CLUSTER_COL:
                 raise ValueError(f"Representação espectral desconhecida: {item!r}.")
             if rep not in resolved:
@@ -851,10 +957,52 @@ def _resolve_requested_representations(
     if cluster_col == "all":
         return list(ALL_REPRESENTATIONS)
 
-    if cluster_col in CLUSTER_COL_TO_REP:
-        return [CLUSTER_COL_TO_REP[cluster_col]]
+    _reject_removed_representation(cluster_col)
+
+    if cluster_col in VARIANT_ID_TO_REP_MODE:
+        return [VARIANT_ID_TO_REP_MODE[cluster_col][0]]
 
     raise ValueError(f"Coluna de cluster desconhecida: {cluster_col!r}.")
+
+
+def _resolve_requested_encoding_modes(
+    cluster_col: str | None,
+    cfg: dict[str, Any],
+    requested_reps: list[str],
+) -> list[str]:
+    """Resolve quais modos de Codificação espectral devem ser gerados."""
+    if not requested_reps:
+        return []
+
+    explicit_modes = cfg.get("encoding_modes")
+    if explicit_modes is not None:
+        if (
+            isinstance(explicit_modes, str)
+            or not isinstance(explicit_modes, (list, tuple))
+            or len(explicit_modes) == 0
+        ):
+            raise ValueError(
+                "'encoding_modes' em prep_config deve ser uma sequência não vazia."
+            )
+        resolved: list[str] = []
+        for item in explicit_modes:
+            mode = str(item)
+            if mode not in SITE_ENCODING_MODES:
+                raise ValueError(f"Modo de codificação espectral desconhecido: {item!r}.")
+            if mode not in resolved:
+                resolved.append(mode)
+        if cluster_col in VARIANT_ID_TO_REP_MODE:
+            variant_mode = VARIANT_ID_TO_REP_MODE[cluster_col][1]
+            if variant_mode not in resolved:
+                raise ValueError(
+                    f"Variante {cluster_col!r} incompatível com encoding_modes={resolved!r}."
+                )
+        return resolved
+
+    if cluster_col in VARIANT_ID_TO_REP_MODE:
+        return [VARIANT_ID_TO_REP_MODE[cluster_col][1]]
+
+    return list(SITE_ENCODING_MODES)
 
 
 def _select_analytical_periods(
@@ -924,9 +1072,9 @@ def _prepare_masked_series_arrays(
 def _fit_s2s_residuals_by_period(
     x_cov: np.ndarray,
     valid_trios: np.ndarray,
-    y_targets: tuple[np.ndarray, np.ndarray, np.ndarray],
+    y_targets: tuple[np.ndarray, np.ndarray],
     selected_periods: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     """Ajusta OLS com intercepto por período sobre trios válidos e retorna resíduos δS2S.
 
     Parâmetros
@@ -936,14 +1084,14 @@ def _fit_s2s_residuals_by_period(
     valid_trios:
         Máscara booleana ``(n_records, n_periods)`` indicando trios V/H1/H2 válidos.
     y_targets:
-        Tupla posicional ``(y_means, y_horiz, y_vert)`` de matrizes log-PSA.
+        Tupla posicional ``(y_means, y_horiz)`` de matrizes log-PSA.
     selected_periods:
         Grade de períodos selecionados em segundos.
 
     Retorno
     -------
-    tuple[np.ndarray, np.ndarray, np.ndarray]
-        Matrizes de resíduos ``(resid_means, resid_horiz, resid_vert)`` com ``0.0``
+    tuple[np.ndarray, np.ndarray]
+        Matrizes de resíduos ``(resid_means, resid_horiz)`` com ``0.0``
         nas células fora de ``valid_trios``.
 
     Exceções
@@ -953,10 +1101,9 @@ def _fit_s2s_residuals_by_period(
         não finitos na OLS.
     """
     min_valid = len(config.V2_MODEL_NUM_FEATURES) + 1
-    y_means, y_horiz, y_vert = y_targets
+    y_means, y_horiz = y_targets
     resid_means = np.zeros_like(y_means, dtype=np.float64)
     resid_horiz = np.zeros_like(y_horiz, dtype=np.float64)
-    resid_vert = np.zeros_like(y_vert, dtype=np.float64)
 
     for j, period_s in enumerate(selected_periods):
         valid_rows = valid_trios[:, j]
@@ -972,7 +1119,7 @@ def _fit_s2s_residuals_by_period(
                 f"Covariáveis GMPE não finitas no período {float(period_s)} s para ajuste OLS."
             )
         y_j = np.column_stack(
-            [y_means[valid_rows, j], y_horiz[valid_rows, j], y_vert[valid_rows, j]]
+            [y_means[valid_rows, j], y_horiz[valid_rows, j]]
         )
         if not np.all(np.isfinite(y_j)):
             raise ValueError(
@@ -987,9 +1134,8 @@ def _fit_s2s_residuals_by_period(
             )
         resid_means[valid_rows, j] = res_j[:, 0]
         resid_horiz[valid_rows, j] = res_j[:, 1]
-        resid_vert[valid_rows, j] = res_j[:, 2]
 
-    return resid_means, resid_horiz, resid_vert
+    return resid_means, resid_horiz
 
 
 def build_training_spectral_profiles(
@@ -998,14 +1144,14 @@ def build_training_spectral_profiles(
     *,
     period_range: tuple[float, float] = V2_PERIOD_RANGE,
 ) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
-    """Constrói os quatro perfis espectrais de estação usando apenas o treino pré-LOF.
+    """Constrói os três perfis espectrais de estação usando apenas o treino pré-LOF.
 
     Em cada período da faixa nominal ``period_range`` (sem interpolação), apenas
     Registros de ``train_pre_lof_df`` (ordenados deterministicamente por ``record_id``)
     com os três componentes (V, H1, H2) simultaneamente válidos pela máscara esparsa
     e finitos contribuem para ``spectral_coefs`` (média de ln(sqrt(H1*H2)/V)) e para
-    os resíduos δS2S via OLS contra ``V2_MODEL_NUM_FEATURES`` (``spectral_means``,
-    ``spectral_horiz_means`` e ``spectral_vert_means``).
+    os resíduos δS2S via OLS contra ``V2_MODEL_NUM_FEATURES`` (``spectral_means`` e
+    ``spectral_horiz_means``).
 
     Validações em precedência estrita: (1) falta completa de suporte por estação e
     período (``support == 0``), (2) positividade estrita (> 0) em trios válidos,
@@ -1080,14 +1226,13 @@ def build_training_spectral_profiles(
     log_hv = 0.5 * (log_h1 + log_h2) - log_v
     y_means = (log_v + log_h1 + log_h2) / 3.0
     y_horiz = 0.5 * (log_h1 + log_h2)
-    y_vert = log_v
 
     # 3. OLS por período sobre as covariáveis de V2_MODEL_NUM_FEATURES em float64.
     x_cov = ordered_df[list(config.V2_MODEL_NUM_FEATURES)].astype(np.float64).to_numpy(
         dtype=np.float64
     )
-    resid_means, resid_horiz, resid_vert = _fit_s2s_residuals_by_period(
-        x_cov, valid_trios, (y_means, y_horiz, y_vert), selected_periods
+    resid_means, resid_horiz = _fit_s2s_residuals_by_period(
+        x_cov, valid_trios, (y_means, y_horiz), selected_periods
     )
 
     rep_data: dict[str, dict[str, np.ndarray]] = {rep: {} for rep in ALL_REPRESENTATIONS}
@@ -1103,9 +1248,6 @@ def build_training_spectral_profiles(
         )
         rep_data["spectral_horiz_means"][station] = (
             np.where(st_valid, resid_horiz[station_mask], 0.0).sum(axis=0) / st_support
-        )
-        rep_data["spectral_vert_means"][station] = (
-            np.where(st_valid, resid_vert[station_mask], 0.0).sum(axis=0) / st_support
         )
 
     support_df = pd.DataFrame(support_data, index=period_index, columns=stations)
@@ -1187,19 +1329,43 @@ def prepare_clustering_matrix(profile_df: pd.DataFrame) -> pd.DataFrame:
     return weighted.T
 
 
-def fit_training_cluster_maps(
+def fit_training_kmeans_encodings(
     profiles: dict[str, pd.DataFrame],
     *,
     representations: list[str],
     k_values: dict[str, int],
     random_state: int,
-) -> dict[str, dict[str, int]]:
-    """Ajusta KMeans ponderado em sqrt(Delta ln T) somente sobre perfis de treino.
+) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, list[float]]]]:
+    """Ajusta um único KMeans por perfil, produzindo rótulos discretos e distâncias contínuas.
 
-    Levanta ``ValueError`` se ``k < 1`` ou ``k`` exceder a quantidade de estações
-    disponíveis no histórico de treino.
+    Parâmetros
+    ----------
+    profiles:
+        Dicionário ``{representation: profile_df}`` construído exclusivamente sobre
+        ``train_pre_lof_df``.
+    representations:
+        Lista de perfis espectrais ativos a ajustar.
+    k_values:
+        Mapeamento ``{representation: K}`` com o número de clusters por perfil.
+    random_state:
+        Semente explícita passada a ``KMeans(n_init=50)``.
+
+    Retorno
+    -------
+    tuple[dict[str, dict[str, int]], dict[str, dict[str, list[float]]]]
+        Par ``(cluster_maps, dist_maps)`` onde ``cluster_maps`` mapeia
+        ``station_key -> label`` (``int``) e ``dist_maps`` mapeia
+        ``station_key -> list[float]`` com as ``K`` distâncias euclidianas aos
+        centróides (``kmeans.transform``) no mesmo espaço ponderado em
+        ``sqrt(Delta ln T)``.
+
+    Exceções
+    --------
+    ValueError
+        Se ``k < 1`` ou ``k`` exceder a quantidade de estações de treino.
     """
     cluster_maps: dict[str, dict[str, int]] = {}
+    dist_maps: dict[str, dict[str, list[float]]] = {}
     for rep in representations:
         df_prof = profiles[rep]
         k = int(k_values[rep])
@@ -1215,11 +1381,155 @@ def fit_training_cluster_maps(
             n_init=V2_KMEANS_N_INIT,
         )
         labels = kmeans.fit_predict(df_weighted_t)
+        distances = np.asarray(kmeans.transform(df_weighted_t), dtype=np.float64)
         cluster_maps[rep] = {
             str(station): int(label)
             for station, label in zip(df_weighted_t.index, labels)
         }
+        dist_maps[rep] = {
+            str(station): [float(val) for val in row]
+            for station, row in zip(df_weighted_t.index, distances)
+        }
+    return cluster_maps, dist_maps
+
+
+def fit_training_wpca_encodings(
+    profiles: dict[str, pd.DataFrame],
+    *,
+    representations: list[str],
+    k_values: dict[str, int],
+) -> tuple[dict[str, dict[str, list[float]]], dict[str, list[float]]]:
+    """Ajusta PCA(svd_solver='full') sobre a matriz ponderada em sqrt(Delta ln T).
+
+    Aplica a convenção determinística de sinal ``max_abs_loading_positive``
+    (desempatando pelo menor índice de período).
+
+    Parâmetros
+    ----------
+    profiles:
+        Dicionário ``{representation: profile_df}`` construído exclusivamente sobre
+        ``train_pre_lof_df``.
+    representations:
+        Lista de perfis espectrais ativos a projetar.
+    k_values:
+        Mapeamento ``{representation: n_components}`` com o número de componentes
+        principais por perfil.
+
+    Retorno
+    -------
+    tuple[dict[str, dict[str, list[float]]], dict[str, list[float]]]
+        Par ``(wpca_maps, explained_variance)`` com os escores ``float64`` por
+        ``station_key`` e os vetores ``explained_variance_ratio`` por perfil.
+
+    Exceções
+    --------
+    ValueError
+        Se ``n_components < 1`` ou ``n_components > min(n_stations, n_periods)``.
+    """
+    wpca_maps: dict[str, dict[str, list[float]]] = {}
+    explained_variance: dict[str, list[float]] = {}
+    for rep in representations:
+        df_prof = profiles[rep]
+        n_components = int(k_values[rep])
+        df_weighted_t = prepare_clustering_matrix(df_prof)
+        n_stations, n_periods = df_weighted_t.shape
+        max_components = min(n_stations, n_periods)
+        if n_components < 1 or n_components > max_components:
+            raise ValueError(
+                f"n_components inválido ({n_components}) para wPCA de '{rep}': "
+                f"esperado 1 <= n_components <= min({n_stations}, {n_periods}) = {max_components}."
+            )
+        pca = PCA(n_components=n_components, svd_solver="full")
+        scores = np.asarray(
+            pca.fit_transform(df_weighted_t.to_numpy(dtype=np.float64)),
+            dtype=np.float64,
+        )
+        components = np.asarray(pca.components_, dtype=np.float64)
+        for j in range(n_components):
+            # np.argmax retorna o menor índice em caso de empate.
+            max_idx = int(np.argmax(np.abs(components[j])))
+            if components[j, max_idx] < 0.0:
+                components[j] *= -1.0
+                scores[:, j] *= -1.0
+        wpca_maps[rep] = {
+            str(station): [float(val) for val in row]
+            for station, row in zip(df_weighted_t.index, scores)
+        }
+        explained_variance[rep] = [
+            float(val)
+            for val in np.asarray(pca.explained_variance_ratio_, dtype=np.float64)
+        ]
+    return wpca_maps, explained_variance
+
+
+def fit_training_cluster_maps(
+    profiles: dict[str, pd.DataFrame],
+    *,
+    representations: list[str],
+    k_values: dict[str, int],
+    random_state: int,
+) -> dict[str, dict[str, int]]:
+    """Ajusta KMeans ponderado em sqrt(Delta ln T) somente sobre perfis de treino."""
+    cluster_maps, _ = fit_training_kmeans_encodings(
+        profiles,
+        representations=representations,
+        k_values=k_values,
+        random_state=random_state,
+    )
     return cluster_maps
+
+
+def apply_site_encoding_map(
+    df: pd.DataFrame,
+    encoding_map: dict[str, int | list[float]],
+    spec: SiteEncodingSpec,
+) -> pd.DataFrame:
+    """Aplica mapa único station_key -> codificação sem descartar linhas nem consultar PSA.
+
+    Parâmetros
+    ----------
+    df:
+        DataFrame contendo a coluna ``station_key``.
+    encoding_map:
+        Mapa ``station_key -> int`` (para ``hard_kmeans``) ou
+        ``station_key -> list[float]`` (para codificações contínuas).
+    spec:
+        Especificação da variante com ``feature_cols`` e ``is_categorical``.
+
+    Retorno
+    -------
+    pd.DataFrame
+        Cópia de ``df`` com as colunas de ``spec.feature_cols`` preenchidas
+        (``int`` quando ``is_categorical=True``, ``float64`` caso contrário).
+
+    Exceções
+    --------
+    ValueError
+        Se alguma ``station_key`` presente em ``df`` não possuir entrada no mapa
+        de treino, ou se o vetor contínuo tiver dimensionalidade incompatível com
+        ``spec.feature_cols``.
+    """
+    stations = df["station_key"].astype(str)
+    missing = sorted(set(stations) - set(encoding_map.keys()))
+    if missing:
+        raise ValueError(
+            f"Estação sem codificação de treino em '{spec.variant_id}': {missing[:5]}."
+        )
+    out = df.copy()
+    if spec.is_categorical:
+        col = spec.feature_cols[0]
+        out[col] = stations.map(encoding_map).astype(int)
+        return out
+
+    values = np.asarray([encoding_map[st] for st in stations], dtype=np.float64)
+    if values.ndim != 2 or values.shape[1] != len(spec.feature_cols):
+        raise ValueError(
+            f"Dimensão incompatível para '{spec.variant_id}': esperado "
+            f"{len(spec.feature_cols)}, obtido {values.shape}."
+        )
+    for idx, col in enumerate(spec.feature_cols):
+        out[col] = values[:, idx].astype(np.float64)
+    return out
 
 
 def apply_cluster_map(
@@ -1339,6 +1649,7 @@ def prepare_v2_population(
     )
     run_split = bool(cfg.get("run_split", True))
     requested_reps = _resolve_requested_representations(cluster_col, cfg)
+    requested_modes = _resolve_requested_encoding_modes(cluster_col, cfg, requested_reps)
     if requested_reps and not run_split:
         raise ValueError(
             "Construção de perfis espectrais e clusters de treino exige run_split=True."
@@ -1376,6 +1687,9 @@ def prepare_v2_population(
     profiles: dict[str, pd.DataFrame] | None = None
     support_counts: pd.DataFrame | None = None
     cluster_maps: dict[str, dict[str, int]] | None = None
+    site_encoding_specs: dict[str, SiteEncodingSpec] | None = None
+    site_encoding_maps: dict[str, dict[str, int | list[float]]] | None = None
+    wpca_explained_variance: dict[str, list[float]] | None = None
     clustering_diag: dict[str, Any] | None = None
 
     if run_split:
@@ -1412,20 +1726,55 @@ def prepare_v2_population(
                 period_range=period_range,
             )
             profiles = {rep: all_profiles[rep] for rep in requested_reps}
-            cluster_maps = fit_training_cluster_maps(
-                profiles,
-                representations=requested_reps,
-                k_values=resolved_k_values,
-                random_state=resolved_random_state,
-            )
+            need_kmeans = any(m in requested_modes for m in ("hard_kmeans", "kmeans_dist"))
+            need_wpca = "wpca" in requested_modes
+
+            kmeans_labels: dict[str, dict[str, int]] = {}
+            dist_maps: dict[str, dict[str, list[float]]] = {}
+            if need_kmeans:
+                kmeans_labels, dist_maps = fit_training_kmeans_encodings(
+                    profiles,
+                    representations=requested_reps,
+                    k_values=resolved_k_values,
+                    random_state=resolved_random_state,
+                )
+                if "hard_kmeans" in requested_modes:
+                    cluster_maps = kmeans_labels
+
+            wpca_maps: dict[str, dict[str, list[float]]] = {}
+            if need_wpca:
+                wpca_maps, wpca_explained_variance = fit_training_wpca_encodings(
+                    profiles,
+                    representations=requested_reps,
+                    k_values=resolved_k_values,
+                )
+
+            site_encoding_specs = {}
+            site_encoding_maps = {}
             for rep in requested_reps:
-                col_name = REP_TO_CLUSTER_COL[rep]
-                train_df = apply_cluster_map(train_df, cluster_maps[rep], col_name)
-                test_df = apply_cluster_map(test_df, cluster_maps[rep], col_name)
+                k_val = int(resolved_k_values[rep])
+                for mode in requested_modes:
+                    spec = build_site_encoding_spec(rep, mode, k_val)
+                    if mode == "hard_kmeans":
+                        enc_map: dict[str, int | list[float]] = kmeans_labels[rep]
+                    elif mode == "kmeans_dist":
+                        enc_map = dist_maps[rep]
+                    else:
+                        enc_map = wpca_maps[rep]
+                    site_encoding_specs[spec.variant_id] = spec
+                    site_encoding_maps[spec.variant_id] = enc_map
+                    train_df = apply_site_encoding_map(train_df, enc_map, spec)
+                    test_df = apply_site_encoding_map(test_df, enc_map, spec)
 
             clustering_diag = {
                 "representations": list(requested_reps),
-                "cluster_columns": [REP_TO_CLUSTER_COL[r] for r in requested_reps],
+                "encoding_modes": list(requested_modes),
+                "variant_ids": list(site_encoding_specs.keys()),
+                "cluster_columns": [
+                    REP_TO_CLUSTER_COL[r]
+                    for r in requested_reps
+                    if "hard_kmeans" in requested_modes
+                ],
                 "period_range": [float(period_range[0]), float(period_range[1])],
                 "period_count": int(len(support_counts)),
                 "k_values": {rep: int(resolved_k_values[rep]) for rep in requested_reps},
@@ -1438,6 +1787,8 @@ def prepare_v2_population(
                 "min_trio_support": int(support_counts.to_numpy().min()),
                 "max_trio_support": int(support_counts.to_numpy().max()),
             }
+            if wpca_explained_variance is not None:
+                clustering_diag["wpca_explained_variance"] = wpca_explained_variance
 
         post_lof_strata_series = train_df[config.ANALYSIS_MAGNITUDE_COLUMN].map(
             assign_magnitude_stratum
@@ -1524,6 +1875,9 @@ def prepare_v2_population(
         profiles=profiles,
         support_counts=support_counts,
         cluster_maps=cluster_maps,
+        site_encoding_specs=site_encoding_specs,
+        site_encoding_maps=site_encoding_maps,
+        wpca_explained_variance=wpca_explained_variance,
     )
 
 
@@ -3127,6 +3481,8 @@ def format_preparation_summary(prepared: PreparedData) -> str:
         policy = clustering_diag.get("clustering_policy") or {}
         k_values = clustering_diag.get("k_values") or {}
         k_summary = ", ".join(f"{rep}={k}" for rep, k in k_values.items())
+        reps = clustering_diag.get("representations") or []
+        modes = clustering_diag.get("encoding_modes") or []
         lines.append(
             f"   -> Política de perfis/clusterização: "
             f"perfil={policy.get('profile_method')}, "
@@ -3134,7 +3490,18 @@ def format_preparation_summary(prepared: PreparedData) -> str:
             f"escala={policy.get('scaling_policy')}, "
             f"n_init={policy.get('n_init', clustering_diag.get('n_init'))}"
         )
+        if reps:
+            lines.append(f"   -> Perfis espectrais ativos: {', '.join(str(r) for r in reps)}")
+        if modes:
+            lines.append(f"   -> Modos de codificação: {', '.join(str(m) for m in modes)}")
         if k_summary:
-            lines.append(f"   -> Clusters configurados (K): {k_summary}")
+            lines.append(f"   -> Clusters/componentes configurados (K): {k_summary}")
+        wpca_evr = prepared.wpca_explained_variance or clustering_diag.get("wpca_explained_variance")
+        if isinstance(wpca_evr, dict) and wpca_evr:
+            evr_parts = [
+                f"{rep}={100.0 * sum(vals):.2f}% ({len(vals)} comp.)"
+                for rep, vals in wpca_evr.items()
+            ]
+            lines.append(f"   -> Variância explicada wPCA: {', '.join(evr_parts)}")
 
     return "\n".join(lines)

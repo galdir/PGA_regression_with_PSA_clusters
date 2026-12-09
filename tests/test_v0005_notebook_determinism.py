@@ -76,7 +76,6 @@ def _make_determinism_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, Any
             "spectral_coefs": 2,
             "spectral_means": 2,
             "spectral_horiz_means": 2,
-            "spectral_vert_means": 2,
         },
     }
     return pga_path, psa_dir, cfg

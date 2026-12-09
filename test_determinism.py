@@ -71,6 +71,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
+import numpy as np
 import pandas as pd
 
 import config
@@ -118,6 +119,90 @@ def _assert_frame_dict_equal(
             ) from exc
 
 
+def _assert_float64_vector_equal(context_label: str, left: Any, right: Any) -> None:
+    """Compara dois vetores numéricos com igualdade exata em float64."""
+    l_arr = np.asarray(left, dtype=np.float64)
+    r_arr = np.asarray(right, dtype=np.float64)
+    if not np.array_equal(l_arr, r_arr):
+        raise AssertionError(
+            f"Determinismo falhou em '{context_label}': "
+            f"valores float64 divergiram ({l_arr.tolist()} != {r_arr.tolist()})."
+        )
+
+
+def _assert_site_encoding_maps_equal(
+    left: dict[str, dict[str, int | list[float]]] | None,
+    right: dict[str, dict[str, int | list[float]]] | None,
+) -> None:
+    """Compara site_encoding_maps com igualdade exata em float64 para vetores contínuos."""
+    if (left is None) != (right is None):
+        raise AssertionError(
+            "Determinismo falhou em 'site_encoding_maps': presença divergente entre execuções."
+        )
+    if left is None or right is None:
+        return
+    if set(left.keys()) != set(right.keys()):
+        raise AssertionError(
+            "Determinismo falhou em 'site_encoding_maps': variantes divergentes "
+            f"{sorted(left.keys())} != {sorted(right.keys())}."
+        )
+    for variant_id in sorted(left.keys()):
+        l_map = left[variant_id]
+        r_map = right[variant_id]
+        if set(l_map.keys()) != set(r_map.keys()):
+            raise AssertionError(
+                f"Determinismo falhou em 'site_encoding_maps[{variant_id!r}]': estações divergentes."
+            )
+        for station in sorted(l_map.keys()):
+            l_val = l_map[station]
+            r_val = r_map[station]
+            if isinstance(l_val, (list, tuple, np.ndarray)) or isinstance(
+                r_val, (list, tuple, np.ndarray)
+            ):
+                if not (
+                    isinstance(l_val, (list, tuple, np.ndarray))
+                    and isinstance(r_val, (list, tuple, np.ndarray))
+                ):
+                    raise AssertionError(
+                        f"Determinismo falhou em 'site_encoding_maps[{variant_id!r}][{station!r}]': "
+                        "tipo divergente."
+                    )
+                _assert_float64_vector_equal(
+                    f"site_encoding_maps[{variant_id!r}][{station!r}]",
+                    l_val,
+                    r_val,
+                )
+            elif l_val != r_val:
+                raise AssertionError(
+                    f"Determinismo falhou em 'site_encoding_maps[{variant_id!r}][{station!r}]': "
+                    f"{l_val!r} != {r_val!r}."
+                )
+
+
+def _assert_wpca_explained_variance_equal(
+    left: dict[str, list[float]] | None,
+    right: dict[str, list[float]] | None,
+) -> None:
+    """Compara wpca_explained_variance com igualdade exata em float64."""
+    if (left is None) != (right is None):
+        raise AssertionError(
+            "Determinismo falhou em 'wpca_explained_variance': presença divergente entre execuções."
+        )
+    if left is None or right is None:
+        return
+    if set(left.keys()) != set(right.keys()):
+        raise AssertionError(
+            "Determinismo falhou em 'wpca_explained_variance': perfis divergentes "
+            f"{sorted(left.keys())} != {sorted(right.keys())}."
+        )
+    for rep in sorted(left.keys()):
+        _assert_float64_vector_equal(
+            f"wpca_explained_variance[{rep!r}]",
+            left[rep],
+            right[rep],
+        )
+
+
 def _assert_prepared_equal(first: PreparedData, second: PreparedData) -> None:
     """Verifica equivalência completa dos resultados públicos de PreparedData."""
     _assert_optional_frame_equal("eligible_df", first.eligible_df, second.eligible_df)
@@ -144,6 +229,16 @@ def _assert_prepared_equal(first: PreparedData, second: PreparedData) -> None:
         raise AssertionError(
             "Determinismo falhou em 'cluster_maps': mapas station_key -> cluster_id divergiram."
         )
+
+    if first.site_encoding_specs != second.site_encoding_specs:
+        raise AssertionError(
+            "Determinismo falhou em 'site_encoding_specs': especificações das variantes divergiram."
+        )
+
+    _assert_site_encoding_maps_equal(first.site_encoding_maps, second.site_encoding_maps)
+    _assert_wpca_explained_variance_equal(
+        first.wpca_explained_variance, second.wpca_explained_variance
+    )
 
     if first.diagnostics != second.diagnostics:
         raise AssertionError(

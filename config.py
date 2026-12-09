@@ -42,8 +42,8 @@ V2_REQUIRED_RAW_FEATURES = [
 ]
 
 CLUSTER_COLUMNS = [
-    'clusters_spectral_coefs', 'clusters_spectral_means', 
-    'clusters_spectral_horiz_means', 'clusters_spectral_vert_means'
+    'clusters_spectral_coefs', 'clusters_spectral_means',
+    'clusters_spectral_horiz_means',
 ]
 
 # Valores otimizados de K (Método do Cotovelo) para cada tipo de espectro
@@ -51,5 +51,4 @@ OPTIMAL_K_VALUES = {
     'spectral_coefs': 4,
     'spectral_means': 4,
     'spectral_horiz_means': 3,
-    'spectral_vert_means': 4
 }
