@@ -71,3 +71,7 @@ _Avoid_: estação geograficamente próxima, estação nova com PSA de teste
 **Cluster de estação**:
 Grupo atribuído a uma estação a partir de seu Perfil espectral de estação construído com Eventos de treino. O rótulo é uma característica da estação dentro do experimento e se mantém ao avaliar seus Registros de Eventos reservados.
 _Avoid_: cluster do Evento, rótulo recalculado com PSA de teste
+
+**Codificação espectral de estação**:
+Representação numérica ou categórica derivada do Perfil espectral de estação no treino pré-LOF usada como atributo de entrada na regressão de PGA — abrangendo tanto o rótulo discreto de Cluster de estação quanto vetores contínuos (como distâncias aos centróides do K-Means ou componentes principais ponderados).
+_Avoid_: feature de cluster (para representações contínuas), embedding de Evento, perfil recalculado no teste
