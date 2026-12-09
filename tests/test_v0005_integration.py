@@ -219,7 +219,7 @@ def test_v0005_snapshot_integrated_preparation_counts_split_profiles_and_hashes(
     ctx_dir = tmp_path / "v0005_context"
     save_experiment_context(prepared, ctx_dir)
     loaded_ctx = load_experiment_context(ctx_dir)
-    assert loaded_ctx.schema_version == "psa_v2_experiment_context_v5"
+    assert loaded_ctx.schema_version == "psa_v2_experiment_context_v6"
     assert loaded_ctx.publication_version == "v0005"
     assert loaded_ctx.analysis_magnitude_column == "gcmt_mw"
     assert loaded_ctx.model_num_features == config.V2_MODEL_NUM_FEATURES
@@ -425,8 +425,8 @@ def test_maintained_docs_aligned_and_legacy_monolith_removed():
         assert "known_stations_mw_stratified_v3" in doc
 
     for doc in (readme_doc, prep_doc, arch_doc, main_doc, notebook_text):
-        assert "psa_v2_experiment_context_v5" in doc
-        assert "psa_v2_model_binding_v5" in doc
+        assert "psa_v2_experiment_context_v6" in doc
+        assert "psa_v2_model_binding_v6" in doc
 
     for doc in (readme_doc, prep_doc, arch_doc, model_doc, fig_doc):
         assert "log_hypocentral_distance" in doc
@@ -459,16 +459,16 @@ def test_existing_v2_scientific_results_preserved_readonly_and_rejected():
 
     manifest_path = context_dir / "experiment_context.json"
     schema_version = json.loads(manifest_path.read_text(encoding="utf-8")).get("schema_version")
-    if schema_version == "psa_v2_experiment_context_v5":
+    if schema_version == "psa_v2_experiment_context_v6":
         loaded_ctx = load_experiment_context(context_dir)
-        assert loaded_ctx.schema_version == "psa_v2_experiment_context_v5"
+        assert loaded_ctx.schema_version == "psa_v2_experiment_context_v6"
         loaded_pipes = load_pipelines(pipelines_dir, require_binding=True)
         assert loaded_pipes
     else:
-        with pytest.raises(ValueError, match="psa_v2_experiment_context_v[34]|incompatível|v5"):
+        with pytest.raises(ValueError, match="psa_v2_experiment_context_v[345]|incompatível|v6"):
             load_experiment_context(context_dir)
 
-        with pytest.raises(ValueError, match="psa_v2_model_binding_v[34]|incompatível|v5"):
+        with pytest.raises(ValueError, match="psa_v2_model_binding_v[345]|incompatível|v6"):
             load_pipelines(pipelines_dir, require_binding=True)
 
     hashes_after = {str(p): _sha256(p) for p in tracked_files}

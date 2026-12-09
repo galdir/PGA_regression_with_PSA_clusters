@@ -10,6 +10,7 @@ import csv
 import hashlib
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -46,7 +47,9 @@ V2_KMEANS_N_INIT = 50
 V2_PROFILE_METHOD = "log_hv_and_gmpe_ols_s2s_v1"
 V2_PERIOD_WEIGHTING = "sqrt_delta_log_period"
 V2_SCALING_POLICY = "none"
-EXPERIMENT_CONTEXT_SCHEMA_VERSION = "psa_v2_experiment_context_v5"
+WPCA_N_COMPONENTS_POLICY = "match_optimal_k"
+WPCA_SIGN_POLICY = "max_abs_loading_positive"
+EXPERIMENT_CONTEXT_SCHEMA_VERSION = "psa_v2_experiment_context_v6"
 EXPERIMENT_CONTEXT_FILENAME = "experiment_context.json"
 
 REP_PROFILE_METHODS: dict[str, str] = {
@@ -1271,6 +1274,39 @@ def build_clustering_policy() -> dict[str, Any]:
     }
 
 
+def build_site_encoding_policy(
+    *,
+    active_representations: Sequence[str] | None = None,
+    encoding_modes: Sequence[str] | None = None,
+    k_values: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Retorna a política canônica ``site_encoding_policy`` das Codificações espectrais."""
+    reps = (
+        list(ALL_REPRESENTATIONS)
+        if active_representations is None
+        else [str(r) for r in active_representations]
+    )
+    modes = (
+        list(SITE_ENCODING_MODES)
+        if encoding_modes is None
+        else [str(m) for m in encoding_modes]
+    )
+    k_src = config.OPTIMAL_K_VALUES if k_values is None else k_values
+    resolved_k = {rep: int(k_src[rep]) for rep in reps}
+    return {
+        "active_representations": reps,
+        "encoding_modes": modes,
+        "k_values": resolved_k,
+        "profile_method": V2_PROFILE_METHOD,
+        "period_weighting": V2_PERIOD_WEIGHTING,
+        "scaling_policy": V2_SCALING_POLICY,
+        "n_init": int(V2_KMEANS_N_INIT),
+        "s2s_covariates": list(config.V2_MODEL_NUM_FEATURES),
+        "wpca_n_components_policy": WPCA_N_COMPONENTS_POLICY,
+        "wpca_sign_policy": WPCA_SIGN_POLICY,
+    }
+
+
 def compute_log_period_weights(periods: Any) -> np.ndarray:
     """Calcula pesos sqrt(w_j) proporcionais à largura em ln(T) normalizados para média quadrática 1.
 
@@ -1891,7 +1927,7 @@ class ExperimentContext:
     analysis_magnitude_column: str
     model_num_features: list[str]
     outlier_features: list[str]
-    clustering_policy: dict[str, Any]
+    site_encoding_policy: dict[str, Any]
     input_hashes: dict[str, str]
     config: dict[str, Any]
     period_grid: list[float]
@@ -1901,6 +1937,9 @@ class ExperimentContext:
     profiles: dict[str, pd.DataFrame]
     support_counts: pd.DataFrame
     cluster_maps: dict[str, dict[str, int]]
+    site_encoding_specs: dict[str, SiteEncodingSpec]
+    site_encoding_maps: dict[str, dict[str, int | list[float]]]
+    wpca_explained_variance: dict[str, list[float]] | None = None
 
 
 def _validate_feature_list(
@@ -1940,6 +1979,52 @@ def _validate_feature_list(
     return normalized
 
 
+def _build_site_encodings_payload(
+    *,
+    site_encoding_policy: dict[str, Any],
+    site_encoding_specs: dict[str, SiteEncodingSpec],
+    site_encoding_maps: dict[str, dict[str, int | list[float]]],
+    wpca_explained_variance: dict[str, list[float]] | None,
+) -> dict[str, Any]:
+    """Serializa ``site_encoding_specs``, mapas e ``wpca_explained_variance`` para JSON/hash."""
+    k_values = site_encoding_policy["k_values"]
+    variants_payload: dict[str, dict[str, Any]] = {}
+    for vid in sorted(site_encoding_specs.keys()):
+        spec = site_encoding_specs[vid]
+        raw_map = site_encoding_maps[vid]
+        if spec.is_categorical:
+            clean_map: dict[str, int | list[float]] = {
+                str(st): int(lbl) for st, lbl in sorted(raw_map.items())
+            }
+        else:
+            clean_map = {
+                str(st): [float(x) for x in vec]
+                for st, vec in sorted(raw_map.items())
+            }
+        variants_payload[vid] = {
+            "variant_id": spec.variant_id,
+            "encoding_mode": spec.encoding_mode,
+            "representation": spec.representation,
+            "feature_cols": list(spec.feature_cols),
+            "is_categorical": bool(spec.is_categorical),
+            "k": int(k_values[spec.representation]),
+            "map": clean_map,
+        }
+    wpca_payload = (
+        {
+            str(rep): [float(v) for v in wpca_explained_variance[rep]]
+            for rep in site_encoding_policy["active_representations"]
+        }
+        if "wpca" in site_encoding_policy["encoding_modes"]
+        and wpca_explained_variance is not None
+        else None
+    )
+    return {
+        "variants": variants_payload,
+        "wpca_explained_variance": wpca_payload,
+    }
+
+
 def _compute_context_hash(
     *,
     schema_version: str,
@@ -1947,13 +2032,14 @@ def _compute_context_hash(
     analysis_magnitude_column: str,
     model_num_features: list[str],
     outlier_features: list[str],
-    clustering_policy: dict[str, Any],
+    site_encoding_policy: dict[str, Any],
     input_hashes: dict[str, str],
     config_payload: dict[str, Any],
     period_grid: list[float],
     history_policy: dict[str, Any],
     split_payload: dict[str, Any],
     representations_payload: dict[str, dict[str, Any]],
+    site_encodings_payload: dict[str, Any],
     support_counts: pd.DataFrame,
     profiles: dict[str, pd.DataFrame],
 ) -> str:
@@ -1963,7 +2049,7 @@ def _compute_context_hash(
         "analysis_magnitude_column": analysis_magnitude_column,
         "model_num_features": list(model_num_features),
         "outlier_features": list(outlier_features),
-        "clustering_policy": clustering_policy,
+        "site_encoding_policy": site_encoding_policy,
         "input_hashes": dict(sorted(input_hashes.items())),
         "config": config_payload,
         "period_grid": [float(p) for p in period_grid],
@@ -1977,6 +2063,7 @@ def _compute_context_hash(
             }
             for rep, meta in sorted(representations_payload.items())
         },
+        "site_encodings": site_encodings_payload,
         "support_counts": {
             "columns": [str(c) for c in support_counts.columns],
             "values": [
@@ -2346,55 +2433,277 @@ def _validate_shared_clustering_fields(
     return str(mapping["period_weighting"]), str(mapping["scaling_policy"]), int(raw_n_init)
 
 
-def _validate_clustering_policy(
+def _validate_site_encoding_policy(
     policy: Any,
     *,
     source_name: str = "contexto de experimento",
 ) -> dict[str, Any]:
-    """Valida a política canônica ``clustering_policy`` de perfis e clusterização."""
+    """Valida a política canônica ``site_encoding_policy`` no contrato ``v6``."""
     if not isinstance(policy, dict):
         raise ValueError(
-            f"Campo 'clustering_policy' inválido em '{source_name}': esperado objeto JSON."
+            f"Campo 'site_encoding_policy' inválido em '{source_name}': esperado objeto JSON."
         )
     _reject_removed_hv_epsilon(None, None, policy)
 
-    expected = build_clustering_policy()
-    missing_keys = sorted(set(expected.keys()) - set(policy.keys()))
+    expected_template = build_site_encoding_policy()
+    missing_keys = sorted(set(expected_template.keys()) - set(policy.keys()))
     if missing_keys:
         raise ValueError(
-            f"Campo 'clustering_policy' incompleto em '{source_name}'; "
+            f"Campo 'site_encoding_policy' incompleto em '{source_name}'; "
             f"campos ausentes: {missing_keys}."
         )
-    extra_keys = sorted(set(policy.keys()) - set(expected.keys()))
+    extra_keys = sorted(set(policy.keys()) - set(expected_template.keys()))
     if extra_keys:
         raise ValueError(
-            f"Campo 'clustering_policy' contém chaves inesperadas em '{source_name}': "
+            f"Campo 'site_encoding_policy' contém chaves inesperadas em '{source_name}': "
             f"{extra_keys}."
         )
 
-    if policy.get("profile_method") != expected["profile_method"]:
+    raw_reps = policy.get("active_representations")
+    if not isinstance(raw_reps, list) or not raw_reps:
         raise ValueError(
-            f"Política 'clustering_policy.profile_method' incompatível em '{source_name}': "
-            f"{policy.get('profile_method')!r} (esperado {expected['profile_method']!r})."
+            f"Campo 'site_encoding_policy.active_representations' inválido em '{source_name}': "
+            "esperado lista não vazia."
+        )
+    active_reps: list[str] = []
+    seen_reps: set[str] = set()
+    for rep in raw_reps:
+        if not isinstance(rep, str) or not rep.strip():
+            raise ValueError(
+                f"Representação inválida em 'site_encoding_policy.active_representations' de '{source_name}': {rep!r}."
+            )
+        _reject_removed_representation(rep)
+        if rep not in ALL_REPRESENTATIONS:
+            raise ValueError(
+                f"Representação desconhecida em 'site_encoding_policy.active_representations' de '{source_name}': {rep!r}."
+            )
+        if rep in seen_reps:
+            raise ValueError(
+                f"Representação duplicada em 'site_encoding_policy.active_representations' de '{source_name}': {rep!r}."
+            )
+        seen_reps.add(rep)
+        active_reps.append(rep)
+
+    raw_modes = policy.get("encoding_modes")
+    if not isinstance(raw_modes, list) or not raw_modes:
+        raise ValueError(
+            f"Campo 'site_encoding_policy.encoding_modes' inválido em '{source_name}': "
+            "esperado lista não vazia."
+        )
+    encoding_modes: list[str] = []
+    seen_modes: set[str] = set()
+    for mode in raw_modes:
+        if not isinstance(mode, str) or mode not in SITE_ENCODING_MODES:
+            raise ValueError(
+                f"Modo inválido em 'site_encoding_policy.encoding_modes' de '{source_name}': {mode!r}."
+            )
+        if mode in seen_modes:
+            raise ValueError(
+                f"Modo duplicado em 'site_encoding_policy.encoding_modes' de '{source_name}': {mode!r}."
+            )
+        seen_modes.add(mode)
+        encoding_modes.append(mode)
+
+    raw_k_values = policy.get("k_values")
+    if not isinstance(raw_k_values, dict):
+        raise ValueError(
+            f"Campo 'site_encoding_policy.k_values' inválido em '{source_name}': esperado objeto JSON."
+        )
+    for k_rep in raw_k_values:
+        _reject_removed_representation(str(k_rep))
+    if set(raw_k_values.keys()) != set(active_reps):
+        raise ValueError(
+            f"Chaves de 'site_encoding_policy.k_values' ({sorted(raw_k_values.keys())}) "
+            f"divergem de 'active_representations' ({sorted(active_reps)}) em '{source_name}'."
+        )
+    k_values: dict[str, int] = {}
+    for rep in active_reps:
+        k_val = raw_k_values[rep]
+        if isinstance(k_val, bool) or not isinstance(k_val, int) or k_val < 1:
+            raise ValueError(
+                f"Valor inválido em 'site_encoding_policy.k_values[{rep!r}]' de '{source_name}': "
+                f"{k_val!r} (esperado inteiro >= 1)."
+            )
+        k_values[rep] = int(k_val)
+
+    if policy.get("profile_method") != V2_PROFILE_METHOD:
+        raise ValueError(
+            f"Política 'site_encoding_policy.profile_method' incompatível em '{source_name}': "
+            f"{policy.get('profile_method')!r} (esperado {V2_PROFILE_METHOD!r})."
         )
     period_weighting, scaling_policy, n_init = _validate_shared_clustering_fields(
         policy,
-        field_prefix="clustering_policy",
+        field_prefix="site_encoding_policy",
         source_name=source_name,
     )
     s2s_covariates = _validate_feature_list(
         policy.get("s2s_covariates"),
-        field_name="clustering_policy.s2s_covariates",
+        field_name="site_encoding_policy.s2s_covariates",
         expected=config.V2_MODEL_NUM_FEATURES,
         source_name=source_name,
     )
+    if policy.get("wpca_n_components_policy") != WPCA_N_COMPONENTS_POLICY:
+        raise ValueError(
+            f"Campo 'site_encoding_policy.wpca_n_components_policy' incompatível em '{source_name}': "
+            f"{policy.get('wpca_n_components_policy')!r} (esperado {WPCA_N_COMPONENTS_POLICY!r})."
+        )
+    if policy.get("wpca_sign_policy") != WPCA_SIGN_POLICY:
+        raise ValueError(
+            f"Campo 'site_encoding_policy.wpca_sign_policy' incompatível em '{source_name}': "
+            f"{policy.get('wpca_sign_policy')!r} (esperado {WPCA_SIGN_POLICY!r})."
+        )
+
     return {
-        "profile_method": str(policy["profile_method"]),
+        "active_representations": active_reps,
+        "encoding_modes": encoding_modes,
+        "k_values": k_values,
+        "profile_method": V2_PROFILE_METHOD,
         "period_weighting": period_weighting,
         "scaling_policy": scaling_policy,
         "n_init": n_init,
         "s2s_covariates": s2s_covariates,
+        "wpca_n_components_policy": WPCA_N_COMPONENTS_POLICY,
+        "wpca_sign_policy": WPCA_SIGN_POLICY,
     }
+
+
+def _validate_site_encodings_coherence(
+    *,
+    policy: dict[str, Any],
+    representations: dict[str, dict[str, Any]],
+    profiles: dict[str, pd.DataFrame],
+    support_counts: pd.DataFrame,
+    site_encoding_specs: dict[str, SiteEncodingSpec],
+    site_encoding_maps: dict[str, dict[str, int | list[float]]],
+    wpca_explained_variance: dict[str, list[float]] | None,
+    source_name: str = "contexto de experimento",
+) -> None:
+    """Valida coerência interna entre ``site_encoding_policy``, perfis, variantes, mapas e wPCA."""
+    active_reps = policy["active_representations"]
+    encoding_modes = policy["encoding_modes"]
+    k_values = policy["k_values"]
+    expected_stations = {str(st) for st in support_counts.columns}
+
+    if set(representations.keys()) != set(active_reps):
+        raise ValueError(
+            f"Inconsistência entre 'representations' ({sorted(representations.keys())}) "
+            f"e 'site_encoding_policy.active_representations' ({sorted(active_reps)}) em '{source_name}'."
+        )
+    if set(profiles.keys()) != set(active_reps):
+        raise ValueError(
+            f"Inconsistência entre perfis carregados ({sorted(profiles.keys())}) "
+            f"e 'site_encoding_policy.active_representations' ({sorted(active_reps)}) em '{source_name}'."
+        )
+
+    for rep in active_reps:
+        rep_k = representations[rep].get("k")
+        if isinstance(rep_k, bool) or not isinstance(rep_k, int) or int(rep_k) != k_values[rep]:
+            raise ValueError(
+                f"Inconsistência de K para '{rep}' em '{source_name}': "
+                f"representations.{rep}.k={rep_k!r} vs site_encoding_policy.k_values={k_values[rep]!r}."
+            )
+        prof_stations = {str(st) for st in profiles[rep].columns}
+        if prof_stations != expected_stations:
+            raise ValueError(
+                f"Estações do perfil '{rep}' divergem de 'support_counts' em '{source_name}'."
+            )
+
+    expected_specs: dict[str, SiteEncodingSpec] = {}
+    for rep in active_reps:
+        for mode in encoding_modes:
+            spec = build_site_encoding_spec(rep, mode, k_values[rep])
+            expected_specs[spec.variant_id] = spec
+
+    if set(site_encoding_specs.keys()) != set(expected_specs.keys()):
+        raise ValueError(
+            f"Variantes em 'site_encodings' ({sorted(site_encoding_specs.keys())}) "
+            f"divergem das variantes esperadas pela política ({sorted(expected_specs.keys())}) "
+            f"em '{source_name}'."
+        )
+    if set(site_encoding_maps.keys()) != set(expected_specs.keys()):
+        raise ValueError(
+            f"Mapas em 'site_encodings' ({sorted(site_encoding_maps.keys())}) "
+            f"divergem das variantes esperadas ({sorted(expected_specs.keys())}) em '{source_name}'."
+        )
+
+    for vid, expected_spec in expected_specs.items():
+        actual_spec = site_encoding_specs[vid]
+        if actual_spec != expected_spec:
+            raise ValueError(
+                f"Especificação da variante '{vid}' incoerente com 'site_encoding_policy' "
+                f"em '{source_name}': {actual_spec!r} vs {expected_spec!r}."
+            )
+        enc_map = site_encoding_maps[vid]
+        if not isinstance(enc_map, dict) or set(enc_map.keys()) != expected_stations:
+            raise ValueError(
+                f"Estações do mapa '{vid}' em 'site_encodings' divergem de 'support_counts' "
+                f"em '{source_name}'."
+            )
+        k_val = k_values[expected_spec.representation]
+        if expected_spec.is_categorical:
+            for st, lbl in enc_map.items():
+                if isinstance(lbl, bool) or not isinstance(lbl, int) or not (0 <= lbl < k_val):
+                    raise ValueError(
+                        f"Rótulo inválido em 'site_encodings' para '{vid}'[{st!r}] "
+                        f"em '{source_name}': {lbl!r} (esperado inteiro em [0, {k_val}))."
+                    )
+            rep_cluster_map = representations[expected_spec.representation].get("cluster_map")
+            if rep_cluster_map is not None and rep_cluster_map != enc_map:
+                raise ValueError(
+                    f"Divergência entre 'representations.{expected_spec.representation}.cluster_map' "
+                    f"e 'site_encodings.variants.{vid}.map' em '{source_name}'."
+                )
+        else:
+            for st, vec in enc_map.items():
+                if not isinstance(vec, list) or len(vec) != k_val or not all(
+                    _is_finite_non_bool_number(x) for x in vec
+                ):
+                    raise ValueError(
+                        f"Vetor inválido em 'site_encodings' para '{vid}'[{st!r}] "
+                        f"em '{source_name}': esperado lista de {k_val} números finitos."
+                    )
+                if expected_spec.encoding_mode == "kmeans_dist" and any(float(x) < 0.0 for x in vec):
+                    raise ValueError(
+                        f"Distância negativa em 'site_encodings' para '{vid}'[{st!r}] "
+                        f"em '{source_name}'."
+                    )
+
+    if "hard_kmeans" in encoding_modes and "kmeans_dist" in encoding_modes:
+        for rep in active_reps:
+            hard_map = site_encoding_maps[f"clusters_{rep}"]
+            dist_map = site_encoding_maps[f"kmeans_dist_{rep}"]
+            for st in expected_stations:
+                hard_lbl = int(hard_map[st])
+                dists = [float(x) for x in dist_map[st]]
+                if dists[hard_lbl] > min(dists) + 1e-12:
+                    raise ValueError(
+                        f"Inconsistência entre 'clusters_{rep}' e 'kmeans_dist_{rep}' "
+                        f"para estação '{st}' em '{source_name}'."
+                    )
+
+    if "wpca" in encoding_modes:
+        if not isinstance(wpca_explained_variance, dict) or set(wpca_explained_variance.keys()) != set(active_reps):
+            raise ValueError(
+                f"Campo 'wpca_explained_variance' ausente ou inconsistente com "
+                f"'active_representations' em '{source_name}'."
+            )
+        for rep in active_reps:
+            evr = wpca_explained_variance[rep]
+            k_val = k_values[rep]
+            if (
+                not isinstance(evr, list)
+                or len(evr) != k_val
+                or not all(_is_finite_non_bool_number(v) and 0.0 <= float(v) <= 1.0 for v in evr)
+                or sum(float(v) for v in evr) > 1.0 + 1e-9
+            ):
+                raise ValueError(
+                    f"Campo 'wpca_explained_variance[{rep!r}]' inválido em '{source_name}': {evr!r}."
+                )
+    elif wpca_explained_variance is not None:
+        raise ValueError(
+            f"Campo 'wpca_explained_variance' deve ser nulo quando 'wpca' não está em "
+            f"'encoding_modes' em '{source_name}'."
+        )
 
 
 def _validate_representations_metadata(
@@ -2503,7 +2812,7 @@ def _validate_context_compatibility(
     *,
     source_name: str = "contexto de experimento",
 ) -> None:
-    """Garante que um ``ExperimentContext`` em memória pertence ao protocolo v5 vigente."""
+    """Garante que um ``ExperimentContext`` em memória pertence ao protocolo v6 vigente."""
     if context.schema_version != EXPERIMENT_CONTEXT_SCHEMA_VERSION:
         raise ValueError(
             f"Versão de esquema incompatível no contexto: {context.schema_version!r} "
@@ -2512,7 +2821,7 @@ def _validate_context_compatibility(
     _reject_removed_hv_epsilon(
         context.config,
         context.history_policy,
-        context.clustering_policy,
+        context.site_encoding_policy,
     )
     _validate_feature_list(
         context.model_num_features,
@@ -2526,20 +2835,22 @@ def _validate_context_compatibility(
         expected=config.V2_OUTLIER_FEATURES,
         source_name=source_name,
     )
-    validated_policy = _validate_clustering_policy(
-        context.clustering_policy,
+    validated_policy = _validate_site_encoding_policy(
+        context.site_encoding_policy,
         source_name=source_name,
     )
-    if (
-        isinstance(context.config, dict)
-        and "clustering_policy" in context.config
-        and context.config["clustering_policy"] != validated_policy
-    ):
-        raise ValueError(
-            f"Divergência entre 'config.clustering_policy' e 'clustering_policy' em '{source_name}'."
-        )
     _validate_representations_metadata(
         context.representations,
+        source_name=source_name,
+    )
+    _validate_site_encodings_coherence(
+        policy=validated_policy,
+        representations=context.representations,
+        profiles=context.profiles,
+        support_counts=context.support_counts,
+        site_encoding_specs=context.site_encoding_specs,
+        site_encoding_maps=context.site_encoding_maps,
+        wpca_explained_variance=context.wpca_explained_variance,
         source_name=source_name,
     )
     _validate_split_protocol_payload(
@@ -2556,7 +2867,7 @@ def _validate_context_compatibility(
 
 
 def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
-    """Constrói ``ExperimentContext`` a partir de um ``PreparedData`` com split e clusters."""
+    """Constrói ``ExperimentContext`` a partir de um ``PreparedData`` com split e codificações."""
     if (
         prepared.train_pre_lof_df is None
         or prepared.train_df is None
@@ -2569,11 +2880,12 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
     if (
         prepared.profiles is None
         or prepared.support_counts is None
-        or prepared.cluster_maps is None
+        or prepared.site_encoding_specs is None
+        or prepared.site_encoding_maps is None
         or "clustering" not in prepared.diagnostics
     ):
         raise ValueError(
-            "Não é possível construir ExperimentContext sem perfis e clusters calculados."
+            "Não é possível construir ExperimentContext sem perfis e codificações espectrais calculados."
         )
 
     pre_ids = sorted(prepared.train_pre_lof_df["record_id"].astype(str).tolist())
@@ -2618,32 +2930,38 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         field_name="outlier_features",
         expected=config.V2_OUTLIER_FEATURES,
     )
-    clustering_policy = _validate_clustering_policy(
-        clustering_diag.get("clustering_policy") or build_clustering_policy()
+    site_encoding_policy = _validate_site_encoding_policy(
+        build_site_encoding_policy(
+            active_representations=clustering_diag["representations"],
+            encoding_modes=clustering_diag["encoding_modes"],
+            k_values=clustering_diag["k_values"],
+        )
     )
 
     representations_payload: dict[str, dict[str, Any]] = {}
-    for rep in clustering_diag["representations"]:
+    for rep in site_encoding_policy["active_representations"]:
         rep_meta: dict[str, Any] = {
-            "cluster_column": REP_TO_CLUSTER_COL[rep],
             "profile_method": REP_PROFILE_METHODS[rep],
-            "period_weighting": clustering_policy["period_weighting"],
-            "scaling_policy": clustering_policy["scaling_policy"],
-            "k": int(clustering_diag["k_values"][rep]),
+            "period_weighting": site_encoding_policy["period_weighting"],
+            "scaling_policy": site_encoding_policy["scaling_policy"],
+            "k": int(site_encoding_policy["k_values"][rep]),
             "random_state": int(clustering_diag["random_state"]),
             "n_init": int(clustering_diag["n_init"]),
             "train_pre_lof_record_ids": pre_ids,
             "train_post_lof_record_ids": post_ids,
-            "cluster_map": {
-                str(station): int(label)
-                for station, label in sorted(prepared.cluster_maps[rep].items())
-            },
         }
+        if "hard_kmeans" in site_encoding_policy["encoding_modes"]:
+            hard_vid = f"clusters_{rep}"
+            rep_meta["cluster_column"] = REP_TO_CLUSTER_COL[rep]
+            rep_meta["cluster_map"] = {
+                str(station): int(label)
+                for station, label in sorted(prepared.site_encoding_maps[hard_vid].items())
+            }
         if rep in S2S_REPRESENTATIONS:
-            rep_meta["s2s_covariates"] = list(clustering_policy["s2s_covariates"])
+            rep_meta["s2s_covariates"] = list(site_encoding_policy["s2s_covariates"])
         representations_payload[rep] = rep_meta
 
-    _reject_removed_hv_epsilon(config_payload, history_policy, clustering_policy)
+    _reject_removed_hv_epsilon(config_payload, history_policy, site_encoding_policy)
     _validate_representations_metadata(representations_payload)
     _validate_split_protocol_payload(
         split_payload,
@@ -2654,12 +2972,49 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         str(k): str(v) for k, v in prepared.diagnostics["input_hashes"].items()
     }
     publication_version = str(prepared.diagnostics["publication_version"])
-    profiles_copy = {rep: df.copy() for rep, df in prepared.profiles.items()}
+    profiles_copy = {
+        rep: prepared.profiles[rep].copy()
+        for rep in site_encoding_policy["active_representations"]
+    }
     support_copy = prepared.support_counts.copy()
     cluster_maps_copy = {
         rep: dict(representations_payload[rep]["cluster_map"])
         for rep in representations_payload
+        if "cluster_map" in representations_payload[rep]
     }
+    specs_copy = dict(prepared.site_encoding_specs)
+    maps_copy: dict[str, dict[str, int | list[float]]] = {
+        vid: (
+            {str(st): int(lbl) for st, lbl in m.items()}
+            if specs_copy[vid].is_categorical
+            else {str(st): [float(x) for x in vec] for st, vec in m.items()}
+        )
+        for vid, m in prepared.site_encoding_maps.items()
+    }
+    wpca_evr_copy = (
+        {
+            str(rep): [float(v) for v in vals]
+            for rep, vals in prepared.wpca_explained_variance.items()
+        }
+        if prepared.wpca_explained_variance is not None
+        else None
+    )
+
+    site_encodings_payload = _build_site_encodings_payload(
+        site_encoding_policy=site_encoding_policy,
+        site_encoding_specs=specs_copy,
+        site_encoding_maps=maps_copy,
+        wpca_explained_variance=wpca_evr_copy,
+    )
+    _validate_site_encodings_coherence(
+        policy=site_encoding_policy,
+        representations=representations_payload,
+        profiles=profiles_copy,
+        support_counts=support_copy,
+        site_encoding_specs=specs_copy,
+        site_encoding_maps=maps_copy,
+        wpca_explained_variance=wpca_evr_copy,
+    )
 
     context_hash = _compute_context_hash(
         schema_version=EXPERIMENT_CONTEXT_SCHEMA_VERSION,
@@ -2667,13 +3022,14 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         analysis_magnitude_column=analysis_mag,
         model_num_features=model_num_features,
         outlier_features=outlier_features,
-        clustering_policy=clustering_policy,
+        site_encoding_policy=site_encoding_policy,
         input_hashes=input_hashes,
         config_payload=config_payload,
         period_grid=period_grid,
         history_policy=history_policy,
         split_payload=split_payload,
         representations_payload=representations_payload,
+        site_encodings_payload=site_encodings_payload,
         support_counts=support_copy,
         profiles=profiles_copy,
     )
@@ -2685,7 +3041,7 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         analysis_magnitude_column=analysis_mag,
         model_num_features=model_num_features,
         outlier_features=outlier_features,
-        clustering_policy=clustering_policy,
+        site_encoding_policy=site_encoding_policy,
         input_hashes=input_hashes,
         config=config_payload,
         period_grid=period_grid,
@@ -2695,6 +3051,9 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         profiles=profiles_copy,
         support_counts=support_copy,
         cluster_maps=cluster_maps_copy,
+        site_encoding_specs=specs_copy,
+        site_encoding_maps=maps_copy,
+        wpca_explained_variance=wpca_evr_copy,
     )
 
 
@@ -2704,26 +3063,33 @@ def save_experiment_context(
 ) -> ExperimentContext:
     """Persiste o contexto de atributos do experimento em ``output_dir``.
 
-    Grava ``experiment_context.json``, ``support_counts.csv`` e um arquivo
-    ``profile_<representacao>.csv`` por representação, retornando o
-    ``ExperimentContext`` persistido.
+    Grava ``experiment_context.json`` (esquema ``psa_v2_experiment_context_v6``),
+    ``support_counts.csv`` e um arquivo ``profile_<representacao>.csv`` apenas
+    para os perfis ativos, retornando o ``ExperimentContext`` persistido.
     """
     if isinstance(source, ExperimentContext):
         ctx = source
         _validate_context_compatibility(ctx)
+        site_encodings_payload = _build_site_encodings_payload(
+            site_encoding_policy=ctx.site_encoding_policy,
+            site_encoding_specs=ctx.site_encoding_specs,
+            site_encoding_maps=ctx.site_encoding_maps,
+            wpca_explained_variance=ctx.wpca_explained_variance,
+        )
         expected_hash = _compute_context_hash(
             schema_version=ctx.schema_version,
             publication_version=ctx.publication_version,
             analysis_magnitude_column=ctx.analysis_magnitude_column,
             model_num_features=ctx.model_num_features,
             outlier_features=ctx.outlier_features,
-            clustering_policy=ctx.clustering_policy,
+            site_encoding_policy=ctx.site_encoding_policy,
             input_hashes=ctx.input_hashes,
             config_payload=ctx.config,
             period_grid=ctx.period_grid,
             history_policy=ctx.history_policy,
             split_payload=ctx.split,
             representations_payload=ctx.representations,
+            site_encodings_payload=site_encodings_payload,
             support_counts=ctx.support_counts,
             profiles=ctx.profiles,
         )
@@ -2733,6 +3099,12 @@ def save_experiment_context(
             )
     else:
         ctx = build_experiment_context(source)
+        site_encodings_payload = _build_site_encodings_payload(
+            site_encoding_policy=ctx.site_encoding_policy,
+            site_encoding_specs=ctx.site_encoding_specs,
+            site_encoding_maps=ctx.site_encoding_maps,
+            wpca_explained_variance=ctx.wpca_explained_variance,
+        )
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2756,13 +3128,14 @@ def save_experiment_context(
         "analysis_magnitude_column": ctx.analysis_magnitude_column,
         "model_num_features": list(ctx.model_num_features),
         "outlier_features": list(ctx.outlier_features),
-        "clustering_policy": ctx.clustering_policy,
+        "site_encoding_policy": ctx.site_encoding_policy,
         "input_hashes": ctx.input_hashes,
         "config": ctx.config,
         "period_grid": ctx.period_grid,
         "history_policy": ctx.history_policy,
         "split": ctx.split,
         "representations": reps_json,
+        "site_encodings": site_encodings_payload,
     }
     (out_dir / EXPERIMENT_CONTEXT_FILENAME).write_text(
         json.dumps(manifest_payload, indent=2, ensure_ascii=False),
@@ -2785,6 +3158,79 @@ def _read_period_matrix_csv(path: Path, *, is_int: bool) -> pd.DataFrame:
     return df
 
 
+def _parse_site_encodings_block(
+    raw_block: Any,
+    *,
+    source_name: str,
+) -> tuple[
+    dict[str, SiteEncodingSpec],
+    dict[str, dict[str, int | list[float]]],
+    dict[str, list[float]] | None,
+]:
+    if not isinstance(raw_block, dict):
+        raise ValueError(
+            f"Campo 'site_encodings' inválido em '{source_name}': esperado objeto JSON."
+        )
+    if "variants" not in raw_block or not isinstance(raw_block["variants"], dict):
+        raise ValueError(
+            f"Campo 'site_encodings.variants' ausente ou inválido em '{source_name}'."
+        )
+    specs: dict[str, SiteEncodingSpec] = {}
+    maps: dict[str, dict[str, int | list[float]]] = {}
+    for vid, entry in raw_block["variants"].items():
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"Entrada inválida em 'site_encodings.variants[{vid!r}]' de '{source_name}'."
+            )
+        rep = str(entry.get("representation", ""))
+        _reject_removed_representation(rep)
+        mode = str(entry.get("encoding_mode", ""))
+        raw_cols = entry.get("feature_cols")
+        if not isinstance(raw_cols, list) or not all(isinstance(c, str) for c in raw_cols):
+            raise ValueError(
+                f"Campo 'feature_cols' inválido em 'site_encodings.variants[{vid!r}]' de '{source_name}'."
+            )
+        is_cat = _require_strict_bool(
+            entry.get("is_categorical"),
+            field_name=f"site_encodings.variants.{vid}.is_categorical",
+            source_name=source_name,
+        )
+        raw_map = entry.get("map")
+        if not isinstance(raw_map, dict):
+            raise ValueError(
+                f"Campo 'map' inválido em 'site_encodings.variants[{vid!r}]' de '{source_name}'."
+            )
+        specs[str(vid)] = SiteEncodingSpec(
+            variant_id=str(entry.get("variant_id", "")),
+            encoding_mode=mode,
+            representation=rep,
+            feature_cols=tuple(str(c) for c in raw_cols),
+            is_categorical=is_cat,
+        )
+        maps[str(vid)] = {str(st): val for st, val in raw_map.items()}
+
+    raw_evr = raw_block.get("wpca_explained_variance")
+    wpca_evr: dict[str, list[float]] | None
+    if raw_evr is None:
+        wpca_evr = None
+    elif isinstance(raw_evr, dict):
+        for evr_rep in raw_evr:
+            _reject_removed_representation(str(evr_rep))
+        wpca_evr = {
+            str(rep): (
+                [float(v) for v in vals]
+                if isinstance(vals, list) and all(_is_finite_non_bool_number(v) for v in vals)
+                else vals
+            )
+            for rep, vals in raw_evr.items()
+        }
+    else:
+        raise ValueError(
+            f"Campo 'site_encodings.wpca_explained_variance' inválido em '{source_name}'."
+        )
+    return specs, maps, wpca_evr
+
+
 def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
     """Recarrega e valida a integridade de um ``ExperimentContext`` salvo em disco."""
     base_dir = Path(context_dir)
@@ -2798,13 +3244,13 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("Manifesto de contexto inválido: esperado objeto JSON.")
-    # Precedência: rejeita primeiro test_event_count e versões incompatíveis (v1/v2) antes do hash.
+    # Precedência: rejeita primeiro test_event_count e versões incompatíveis (v1-v5) antes do hash.
     _reject_removed_test_event_count(payload.get("config"), payload.get("split"))
     if payload.get("schema_version") != EXPERIMENT_CONTEXT_SCHEMA_VERSION:
         raise ValueError(
             f"Versão de esquema incompatível no contexto: {payload.get('schema_version')!r} "
             f"(esperado {EXPERIMENT_CONTEXT_SCHEMA_VERSION!r} para o protocolo "
-            f"'{SPLIT_PROTOCOL_ID}'). Contextos anteriores não são migrados "
+            f"'{SPLIT_PROTOCOL_ID}'). Contextos anteriores (v1-v5) não são migrados "
             "silenciosamente; gere um novo contexto com prepare_data(use_v2=True) "
             "e re-treine os modelos vinculados."
         )
@@ -2816,13 +3262,14 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         "analysis_magnitude_column",
         "model_num_features",
         "outlier_features",
-        "clustering_policy",
+        "site_encoding_policy",
         "input_hashes",
         "config",
         "period_grid",
         "history_policy",
         "split",
         "representations",
+        "site_encodings",
     }
     missing_keys = sorted(required_keys - set(payload.keys()))
     if missing_keys:
@@ -2843,7 +3290,7 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
 
     config_payload = dict(payload["config"])
     split_payload = dict(payload["split"])
-    clustering_policy_payload = payload["clustering_policy"]
+    site_encoding_policy_payload = payload["site_encoding_policy"]
 
     support_counts = _read_period_matrix_csv(
         base_dir / "support_counts.csv", is_int=True
@@ -2852,7 +3299,17 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
     representations: dict[str, dict[str, Any]] = {}
     cluster_maps: dict[str, dict[str, int]] = {}
 
+    if not isinstance(payload["representations"], dict):
+        raise ValueError(
+            f"Campo 'representations' inválido em '{manifest_path}'."
+        )
+
     for rep, meta in payload["representations"].items():
+        _reject_removed_representation(str(rep))
+        if not isinstance(meta, dict):
+            raise ValueError(
+                f"Metadados inválidos para representação '{rep}' em '{manifest_path}'."
+            )
         profile_file = meta.get("profile_file", f"profile_{rep}.csv")
         profiles[rep] = _read_period_matrix_csv(
             base_dir / profile_file, is_int=False
@@ -2862,11 +3319,17 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
             for k, v in meta.items()
             if k not in {"profile_file", "support_file"}
         }
-        clean_meta["cluster_map"] = {
-            str(st): int(lbl) for st, lbl in meta["cluster_map"].items()
-        }
+        if "cluster_map" in clean_meta and isinstance(clean_meta["cluster_map"], dict):
+            clean_meta["cluster_map"] = {
+                str(st): int(lbl) for st, lbl in clean_meta["cluster_map"].items()
+            }
+            cluster_maps[rep] = dict(clean_meta["cluster_map"])
         representations[rep] = clean_meta
-        cluster_maps[rep] = dict(clean_meta["cluster_map"])
+
+    site_encoding_specs, site_encoding_maps, wpca_explained_variance = _parse_site_encodings_block(
+        payload["site_encodings"],
+        source_name=str(manifest_path),
+    )
 
     expected_hash = _compute_context_hash(
         schema_version=str(payload["schema_version"]),
@@ -2874,13 +3337,14 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         analysis_magnitude_column=str(payload["analysis_magnitude_column"]),
         model_num_features=model_num_features,
         outlier_features=outlier_features,
-        clustering_policy=clustering_policy_payload,
+        site_encoding_policy=site_encoding_policy_payload,
         input_hashes={str(k): str(v) for k, v in payload["input_hashes"].items()},
         config_payload=dict(payload["config"]),
         period_grid=[float(p) for p in payload["period_grid"]],
         history_policy=dict(payload["history_policy"]),
         split_payload=dict(payload["split"]),
         representations_payload=representations,
+        site_encodings_payload=payload["site_encodings"],
         support_counts=support_counts,
         profiles=profiles,
     )
@@ -2896,10 +3360,10 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         analysis_magnitude_column=str(payload["analysis_magnitude_column"]),
         model_num_features=model_num_features,
         outlier_features=outlier_features,
-        clustering_policy=(
-            dict(clustering_policy_payload)
-            if isinstance(clustering_policy_payload, dict)
-            else clustering_policy_payload
+        site_encoding_policy=(
+            dict(site_encoding_policy_payload)
+            if isinstance(site_encoding_policy_payload, dict)
+            else site_encoding_policy_payload
         ),
         input_hashes={str(k): str(v) for k, v in payload["input_hashes"].items()},
         config=config_payload,
@@ -2910,6 +3374,9 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         profiles=profiles,
         support_counts=support_counts,
         cluster_maps=cluster_maps,
+        site_encoding_specs=site_encoding_specs,
+        site_encoding_maps=site_encoding_maps,
+        wpca_explained_variance=wpca_explained_variance,
     )
     _validate_context_compatibility(ctx, source_name=str(manifest_path))
     return ctx
@@ -2998,6 +3465,82 @@ def trace_contributing_records(
     return contributions
 
 
+def assign_site_encodings_from_context(
+    df: pd.DataFrame,
+    context: ExperimentContext,
+    variants: str | Sequence[str] = "all",
+) -> pd.DataFrame:
+    """Atribui Codificações espectrais a partir de ``ExperimentContext`` sem exigir PSA.
+
+    Parâmetros
+    ----------
+    df:
+        DataFrame contendo a coluna ``station_key``.
+    context:
+        Contexto experimental ``v6`` validado.
+    variants:
+        ``"all"``, um único ``variant_id``, um ``encoding_mode``
+        (``"hard_kmeans"``, ``"kmeans_dist"`` ou ``"wpca"``) ou uma sequência de
+        ``variant_id``.
+
+    Retorno
+    -------
+    pd.DataFrame
+        Cópia de ``df`` com colunas ``int`` (``hard_kmeans``) e ``float64``
+        (``kmeans_dist`` e ``wpca``).
+    """
+    _validate_context_compatibility(context)
+    if "station_key" not in df.columns:
+        raise ValueError("DataFrame de entrada exige a coluna 'station_key'.")
+
+    available_specs = context.site_encoding_specs
+    if isinstance(variants, str):
+        if variants == "all":
+            selected_ids = list(available_specs.keys())
+        elif variants in SITE_ENCODING_MODES:
+            selected_ids = [
+                vid
+                for vid, spec in available_specs.items()
+                if spec.encoding_mode == variants
+            ]
+            if not selected_ids:
+                raise ValueError(
+                    f"Modo de codificação '{variants}' não foi persistido neste ExperimentContext "
+                    f"(disponíveis: {sorted({s.encoding_mode for s in available_specs.values()})})."
+                )
+        elif variants in available_specs:
+            selected_ids = [variants]
+        else:
+            raise ValueError(
+                f"Variante ou modo de codificação inexistente para atribuição: {variants!r} "
+                f"(disponíveis: {sorted(available_specs.keys())})."
+            )
+    else:
+        if not isinstance(variants, Sequence) or isinstance(variants, (bytes, bytearray)) or not variants:
+            raise ValueError(
+                f"Seleção de variantes inválida: {variants!r}; esperado 'all', "
+                "variant_id, encoding_mode ou sequência não vazia de variant_id."
+            )
+        selected_ids = []
+        for item in variants:
+            if not isinstance(item, str) or item not in available_specs:
+                raise ValueError(
+                    f"Variante inexistente para atribuição: {item!r} "
+                    f"(disponíveis: {sorted(available_specs.keys())})."
+                )
+            if item not in selected_ids:
+                selected_ids.append(item)
+
+    out = df.copy()
+    for vid in selected_ids:
+        out = apply_site_encoding_map(
+            out,
+            context.site_encoding_maps[vid],
+            available_specs[vid],
+        )
+    return out
+
+
 def assign_clusters_from_context(
     df: pd.DataFrame,
     context: ExperimentContext,
@@ -3021,16 +3564,21 @@ def assign_clusters_from_context(
 
     out = df.copy()
     for rep in requested_reps:
-        if rep not in context.cluster_maps:
+        vid = REP_TO_CLUSTER_COL[rep]
+        if vid not in context.site_encoding_specs:
             raise ValueError(
-                f"Representação '{rep}' não foi persistida neste ExperimentContext "
-                f"(disponíveis: {sorted(context.cluster_maps.keys())})."
+                f"Representação '{rep}' (variante '{vid}') não foi persistida neste "
+                f"ExperimentContext (disponíveis: {sorted(context.site_encoding_specs.keys())})."
             )
-        out = apply_cluster_map(out, context.cluster_maps[rep], REP_TO_CLUSTER_COL[rep])
+        out = apply_site_encoding_map(
+            out,
+            context.site_encoding_maps[vid],
+            context.site_encoding_specs[vid],
+        )
     return out
 
 
-MODEL_BINDING_SCHEMA_VERSION = "psa_v2_model_binding_v5"
+MODEL_BINDING_SCHEMA_VERSION = "psa_v2_model_binding_v6"
 
 
 def _build_split_protocol_binding(context: ExperimentContext) -> dict[str, Any]:
@@ -3056,7 +3604,7 @@ def validate_binding_structure(
     *,
     source_name: str = "vínculo de modelo",
 ) -> None:
-    """Valida estrutura e versão de contrato de um vínculo ``.meta.json``.
+    """Valida estrutura e versão de contrato de um vínculo ``.meta.json`` (``v6``).
 
     Parâmetros
     ----------
@@ -3069,10 +3617,9 @@ def validate_binding_structure(
     --------
     ValueError
         Levantada quando o vínculo não é um objeto JSON, usa versão de contrato
-        incompatível (ex.: ``psa_v2_model_binding_v1`` ou ``v2``), contém a chave
-        removida ``test_event_count`` ou omite/corrompe campos obrigatórios do
-        protocolo de split (incluindo ``magnitude_envelope_policy`` e
-        ``train_pre_lof_mw_range``).
+        incompatível (``v1``–``v5``), contém a chave removida ``test_event_count``
+        ou omite/corrompe campos obrigatórios (``site_encoding_policy``,
+        ``variant_id``, ``variant_binding`` ou ``split_protocol``).
     """
     if not isinstance(binding, dict):
         raise ValueError(f"Vínculo inválido em '{source_name}': esperado objeto JSON.")
@@ -3089,7 +3636,7 @@ def validate_binding_structure(
             f"Versão de vínculo incompatível em '{source_name}': "
             f"{binding.get('binding_schema_version')!r} (esperado "
             f"{MODEL_BINDING_SCHEMA_VERSION!r} para o protocolo '{SPLIT_PROTOCOL_ID}'). "
-            "Modelos de protocolos anteriores não são compatíveis; regenere o "
+            "Modelos de protocolos anteriores (v1-v5) não são compatíveis; regenere o "
             "contexto com prepare_data(use_v2=True) e re-treine os modelos vinculados."
         )
 
@@ -3100,9 +3647,11 @@ def validate_binding_structure(
         "publication_version",
         "analysis_magnitude_column",
         "model_num_features",
-        "clustering_policy",
+        "site_encoding_policy",
         "split_protocol",
         "input_hashes",
+        "variant_id",
+        "variant_binding",
     }
     missing = sorted(required_fields - set(binding.keys()))
     if missing:
@@ -3117,35 +3666,109 @@ def validate_binding_structure(
         field_name="model_num_features",
         source_name=source_name,
     )
-    _validate_clustering_policy(
-        binding["clustering_policy"],
+    validated_policy = _validate_site_encoding_policy(
+        binding["site_encoding_policy"],
         source_name=source_name,
     )
 
-    bound_col = binding.get("cluster_column")
-    if bound_col is not None:
-        rep_binding = binding.get("representation_binding")
-        if not isinstance(rep_binding, dict):
+    bound_variant_id = binding.get("variant_id")
+    variant_binding = binding.get("variant_binding")
+    if bound_variant_id is None:
+        if variant_binding is not None:
             raise ValueError(
-                f"Campo 'representation_binding' ausente ou inválido em '{source_name}' "
-                f"para modelo com coluna de cluster {bound_col!r}."
+                f"Campo 'variant_binding' deve ser nulo em '{source_name}' quando 'variant_id' é None."
             )
-        rep = rep_binding.get("representation")
+    else:
+        if not isinstance(bound_variant_id, str) or not bound_variant_id.strip():
+            raise ValueError(
+                f"Campo 'variant_id' inválido em '{source_name}': {bound_variant_id!r}."
+            )
+        if not isinstance(variant_binding, dict):
+            raise ValueError(
+                f"Campo 'variant_binding' ausente ou inválido em '{source_name}' "
+                f"para modelo com variante {bound_variant_id!r}."
+            )
+        req_vb = {
+            "variant_id",
+            "encoding_mode",
+            "representation",
+            "feature_cols",
+            "is_categorical",
+            "k",
+            "profile_method",
+        }
+        missing_vb = sorted(req_vb - set(variant_binding.keys()))
+        if missing_vb:
+            raise ValueError(
+                f"Campo 'variant_binding' incompleto em '{source_name}'; "
+                f"campos ausentes: {missing_vb}."
+            )
+        rep = variant_binding.get("representation")
+        if isinstance(rep, str):
+            _reject_removed_representation(rep)
         if rep not in REP_PROFILE_METHODS:
             raise ValueError(
-                f"Representação desconhecida em 'representation_binding' de '{source_name}': {rep!r}."
+                f"Representação desconhecida em 'variant_binding' de '{source_name}': {rep!r}."
             )
-        if rep_binding.get("cluster_column") != bound_col:
+        mode = variant_binding.get("encoding_mode")
+        if mode not in SITE_ENCODING_MODES:
             raise ValueError(
-                f"Divergência entre 'cluster_column' ({bound_col!r}) e "
-                f"'representation_binding.cluster_column' ({rep_binding.get('cluster_column')!r}) "
+                f"Modo desconhecido em 'variant_binding' de '{source_name}': {mode!r}."
+            )
+        if variant_binding.get("variant_id") != bound_variant_id:
+            raise ValueError(
+                f"Divergência entre 'variant_id' ({bound_variant_id!r}) e "
+                f"'variant_binding.variant_id' ({variant_binding.get('variant_id')!r}) "
                 f"em '{source_name}'."
             )
-        expected_method = REP_PROFILE_METHODS[rep]
-        if rep_binding.get("profile_method") != expected_method:
+        k_val = variant_binding.get("k")
+        if isinstance(k_val, bool) or not isinstance(k_val, int) or k_val < 1:
             raise ValueError(
-                f"Campo 'representation_binding.profile_method' incompatível em '{source_name}': "
-                f"{rep_binding.get('profile_method')!r} (esperado {expected_method!r})."
+                f"Campo 'variant_binding.k' inválido em '{source_name}': {k_val!r}."
+            )
+        expected_spec = build_site_encoding_spec(str(rep), str(mode), int(k_val))
+        if bound_variant_id != expected_spec.variant_id:
+            raise ValueError(
+                f"Divergência entre 'variant_id' ({bound_variant_id!r}) e "
+                f"identificador canônico esperado ({expected_spec.variant_id!r}) em '{source_name}'."
+            )
+        raw_cols = variant_binding.get("feature_cols")
+        if not isinstance(raw_cols, list) or tuple(raw_cols) != expected_spec.feature_cols:
+            raise ValueError(
+                f"Campo 'variant_binding.feature_cols' incompatível em '{source_name}': "
+                f"{raw_cols!r} (esperado {list(expected_spec.feature_cols)!r})."
+            )
+        is_cat = _require_strict_bool(
+            variant_binding.get("is_categorical"),
+            field_name="variant_binding.is_categorical",
+            source_name=source_name,
+        )
+        if is_cat is not expected_spec.is_categorical:
+            raise ValueError(
+                f"Campo 'variant_binding.is_categorical' incompatível em '{source_name}': "
+                f"{is_cat!r} (esperado {expected_spec.is_categorical!r})."
+            )
+        expected_method = REP_PROFILE_METHODS[str(rep)]
+        if variant_binding.get("profile_method") != expected_method:
+            raise ValueError(
+                f"Campo 'variant_binding.profile_method' incompatível em '{source_name}': "
+                f"{variant_binding.get('profile_method')!r} (esperado {expected_method!r})."
+            )
+        if rep not in validated_policy["active_representations"]:
+            raise ValueError(
+                f"Representação '{rep}' em 'variant_binding' não está ativa em "
+                f"'site_encoding_policy.active_representations' de '{source_name}'."
+            )
+        if mode not in validated_policy["encoding_modes"]:
+            raise ValueError(
+                f"Modo '{mode}' em 'variant_binding' não está ativo em "
+                f"'site_encoding_policy.encoding_modes' de '{source_name}'."
+            )
+        if int(k_val) != int(validated_policy["k_values"][str(rep)]):
+            raise ValueError(
+                f"K em 'variant_binding' ({k_val}) diverge de "
+                f"'site_encoding_policy.k_values[{rep!r}]' ({validated_policy['k_values'][str(rep)]}) "
+                f"em '{source_name}'."
             )
 
     proto = binding.get("split_protocol")
@@ -3185,35 +3808,59 @@ def validate_binding_structure(
 def build_model_binding(
     context: ExperimentContext,
     *,
+    variant_id: str | None = None,
     cluster_col: str | None = None,
 ) -> dict[str, Any]:
-    """Cria metadados de vínculo entre um modelo e o ``ExperimentContext``.
+    """Cria metadados de vínculo ``v6`` entre um modelo e o ``ExperimentContext``.
 
-    Normaliza ``cluster_col=None`` ou ``'none'`` para modelo sem clusters;
-    levanta ``ValueError`` se ``cluster_col`` for desconhecida ou se sua
-    representação não estiver presente em ``context.representations``.
+    Parâmetros
+    ----------
+    context:
+        Contexto experimental ``v6`` validado.
+    variant_id:
+        Identificador canônico da variante de codificação (ou ``None``/``'none'``
+        para o modelo baseline).
+    cluster_col:
+        Alias legado para ``variant_id`` quando ``variant_id`` é ``None``.
+
+    Retorno
+    -------
+    dict[str, Any]
+        Dicionário pronto para serialização em ``.meta.json`` sob o esquema
+        ``psa_v2_model_binding_v6``.
+
+    Exceções
+    --------
+    ValueError
+        Levantada quando ``variant_id`` e ``cluster_col`` conflitam, ou quando
+        a variante informada é desconhecida ou ausente em ``context``.
     """
     _validate_context_compatibility(context)
-    resolved_col = None if cluster_col in (None, "none") else str(cluster_col)
-    rep: str | None = None
-    rep_meta: dict[str, Any] | None = None
-    if resolved_col is not None:
-        if resolved_col not in CLUSTER_COL_TO_REP:
+    if variant_id is not None and cluster_col is not None and str(variant_id) != str(cluster_col):
+        raise ValueError(
+            f"Argumentos conflitantes em build_model_binding: variant_id={variant_id!r}, "
+            f"cluster_col={cluster_col!r}."
+        )
+    raw_id = variant_id if variant_id is not None else cluster_col
+    resolved_variant_id = None if raw_id in (None, "none") else str(raw_id)
+    variant_binding: dict[str, Any] | None = None
+    if resolved_variant_id is not None:
+        if resolved_variant_id not in context.site_encoding_specs:
             raise ValueError(
-                f"Coluna de cluster desconhecida para vínculo: {resolved_col!r}."
+                f"Variante desconhecida ou ausente no ExperimentContext para vínculo: "
+                f"{resolved_variant_id!r}."
             )
-        rep = CLUSTER_COL_TO_REP[resolved_col]
-        if rep not in context.representations:
-            raise ValueError(
-                f"Representação '{rep}' ausente no ExperimentContext para vínculo."
-            )
+        spec = context.site_encoding_specs[resolved_variant_id]
+        rep = spec.representation
         meta = context.representations[rep]
-        rep_meta = {
-            "representation": rep,
-            "cluster_column": resolved_col,
+        variant_binding = {
+            "variant_id": spec.variant_id,
+            "encoding_mode": spec.encoding_mode,
+            "representation": spec.representation,
+            "feature_cols": list(spec.feature_cols),
+            "is_categorical": bool(spec.is_categorical),
+            "k": int(context.site_encoding_policy["k_values"][rep]),
             "profile_method": str(meta["profile_method"]),
-            "k": int(meta["k"]),
-            "random_state": int(meta["random_state"]),
         }
 
     return {
@@ -3223,11 +3870,11 @@ def build_model_binding(
         "publication_version": context.publication_version,
         "analysis_magnitude_column": context.analysis_magnitude_column,
         "model_num_features": list(context.model_num_features),
-        "clustering_policy": dict(context.clustering_policy),
+        "site_encoding_policy": dict(context.site_encoding_policy),
         "split_protocol": _build_split_protocol_binding(context),
         "input_hashes": dict(context.input_hashes),
-        "cluster_column": resolved_col,
-        "representation_binding": rep_meta,
+        "variant_id": resolved_variant_id,
+        "variant_binding": variant_binding,
     }
 
 
@@ -3235,13 +3882,29 @@ def validate_model_binding(
     binding: dict[str, Any],
     context: ExperimentContext,
     *,
+    expected_variant_id: str | None = None,
     expected_cluster_col: str | None = None,
 ) -> None:
-    """Valida se o vínculo de um modelo é compatível com ``context``.
+    """Valida se o vínculo ``v6`` de um modelo é compatível com ``context``.
 
-    Levanta ``ValueError`` identificando o motivo da incompatibilidade (esquema,
-    protocolo de split, publicação, magnitude de análise, hashes de entrada,
-    ``context_hash``, representação ou ``K``/semente).
+    Parâmetros
+    ----------
+    binding:
+        Dicionário de vínculo ``.meta.json`` carregado.
+    context:
+        Contexto experimental ``v6`` de referência.
+    expected_variant_id:
+        Variante esperada para o pipeline carregado (quando informada, exige
+        correspondência exata com ``binding['variant_id']``).
+    expected_cluster_col:
+        Alias legado usado quando ``expected_variant_id`` é ``None``.
+
+    Exceções
+    --------
+    ValueError
+        Levantada diante de qualquer divergência de esquema, protocolo de split,
+        publicação, magnitude de análise, ``model_num_features``, hashes de entrada,
+        ``site_encoding_policy``, ``variant_binding`` ou ``context_hash``.
     """
     _validate_context_compatibility(context)
     validate_binding_structure(binding)
@@ -3318,40 +3981,39 @@ def validate_model_binding(
         raise ValueError(
             "Hashes dos insumos incompatíveis entre modelo e contexto atual."
         )
-    if binding.get("clustering_policy") != context.clustering_policy:
+    if binding.get("site_encoding_policy") != context.site_encoding_policy:
         raise ValueError(
-            "Política de clusterização (clustering_policy) incompatível entre modelo "
-            f"({binding.get('clustering_policy')!r}) e contexto "
-            f"({context.clustering_policy!r})."
+            "Política de codificação (site_encoding_policy) incompatível entre modelo "
+            f"({binding.get('site_encoding_policy')!r}) e contexto "
+            f"({context.site_encoding_policy!r})."
         )
 
-    bound_col = binding.get("cluster_column")
-    if expected_cluster_col is not None and bound_col != expected_cluster_col:
+    resolved_expected = expected_variant_id if expected_variant_id is not None else expected_cluster_col
+    bound_variant_id = binding.get("variant_id")
+    if resolved_expected is not None and bound_variant_id != resolved_expected:
         raise ValueError(
-            f"Coluna de cluster incompatível: modelo usa {bound_col!r}, "
-            f"esperado {expected_cluster_col!r}."
+            f"Variante incompatível: modelo usa {bound_variant_id!r}, "
+            f"esperado {resolved_expected!r}."
         )
-    if bound_col is not None:
-        rep_binding = binding.get("representation_binding") or {}
-        rep = rep_binding.get("representation")
-        if rep not in context.representations:
+    if bound_variant_id is not None:
+        if bound_variant_id not in context.site_encoding_specs:
             raise ValueError(
-                f"Representação '{rep}' vinculada ao modelo não existe no contexto."
+                f"Variante '{bound_variant_id}' vinculada ao modelo não existe no contexto."
             )
-        ctx_rep = context.representations[rep]
-        if rep_binding.get("profile_method") != ctx_rep.get("profile_method"):
+        vb = binding.get("variant_binding") or {}
+        spec = context.site_encoding_specs[bound_variant_id]
+        ctx_rep = context.representations[spec.representation]
+        if (
+            vb.get("encoding_mode") != spec.encoding_mode
+            or vb.get("representation") != spec.representation
+            or tuple(vb.get("feature_cols", ())) != spec.feature_cols
+            or vb.get("is_categorical") is not spec.is_categorical
+            or int(vb.get("k", -1)) != int(context.site_encoding_policy["k_values"][spec.representation])
+            or vb.get("profile_method") != ctx_rep.get("profile_method")
+        ):
             raise ValueError(
-                f"Método de perfil (representation_binding.profile_method) incompatível "
-                f"para '{rep}': modelo ({rep_binding.get('profile_method')!r}) vs "
-                f"contexto ({ctx_rep.get('profile_method')!r})."
-            )
-        if int(rep_binding.get("k", -1)) != int(ctx_rep["k"]) or int(
-            rep_binding.get("random_state", -1)
-        ) != int(ctx_rep["random_state"]):
-            raise ValueError(
-                f"Configuração de cluster incompatível para '{rep}': modelo "
-                f"(K={rep_binding.get('k')}, seed={rep_binding.get('random_state')}) vs "
-                f"contexto (K={ctx_rep['k']}, seed={ctx_rep['random_state']})."
+                f"Configuração de 'variant_binding' incompatível para '{bound_variant_id}' "
+                f"entre modelo ({vb!r}) e contexto."
             )
 
     if binding.get("context_hash") != context.context_hash:

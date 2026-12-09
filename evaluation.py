@@ -12,6 +12,7 @@ from tensorflow.keras.models import load_model
 
 import config
 from psa_v2 import (
+    VARIANT_ID_TO_REP_MODE,
     ExperimentContext,
     build_model_binding,
     validate_binding_structure,
@@ -463,6 +464,23 @@ def model_experiment(train_set: pd.DataFrame, test_set: pd.DataFrame, pipeline, 
     return metrics[0], metrics[1], pipeline, experiments_dict
 
 
+def _infer_variant_id_from_pipeline_name(pipeline_name: str) -> str | None:
+    """Infere ``variant_id`` pelo casamento mais longo entre variantes canônicas."""
+    for vid in sorted(VARIANT_ID_TO_REP_MODE.keys(), key=len, reverse=True):
+        if vid in pipeline_name:
+            return vid
+    return None
+
+
+def _resolve_pipeline_variant_id(
+    pipeline_name: str,
+    explicit_variant_ids: dict[str, str | None],
+) -> str | None:
+    if pipeline_name in explicit_variant_ids:
+        return explicit_variant_ids[pipeline_name]
+    return _infer_variant_id_from_pipeline_name(pipeline_name)
+
+
 def _infer_cluster_col_from_pipeline_name(pipeline_name: str) -> str | None:
     for col in sorted(config.CLUSTER_COLUMNS, key=len, reverse=True):
         if col in pipeline_name:
@@ -475,22 +493,28 @@ def save_pipelines(
     trained_pipelines_path: str,
     *,
     experiment_context: ExperimentContext | None = None,
+    pipeline_variant_ids: dict[str, str | None] | None = None,
     pipeline_cluster_cols: dict[str, str | None] | None = None,
 ):
     """Salva os pipelines treinados no disco.
 
     Lida especificamente com a separação do modelo Keras (DNN) do joblib e,
     quando ``experiment_context`` é informado, grava ``<nome>.meta.json`` com
-    o vínculo do experimento, magnitude e mapa de clusters. O parâmetro
-    opcional ``pipeline_cluster_cols`` mapeia ``pipeline_name -> cluster_col``;
-    quando omitido, infere a coluna a partir de ``config.CLUSTER_COLUMNS`` no
-    nome do pipeline (ou ``None`` quando ausente).
+    o vínculo ``v6`` do experimento, magnitude e codificação espectral. O
+    parâmetro opcional ``pipeline_variant_ids`` (ou o alias legado
+    ``pipeline_cluster_cols``) mapeia ``pipeline_name -> variant_id`` (ou
+    ``None`` no baseline); quando omitido, infere ``variant_id`` pelo
+    casamento mais longo entre os ``variant_id`` canônicos conhecidos.
     """
     if not os.path.exists(trained_pipelines_path):
         os.makedirs(trained_pipelines_path)
 
     trained_pipelines_copy = copy.deepcopy(trained_pipelines)
-    explicit_cols = pipeline_cluster_cols or {}
+    explicit_vids = (
+        pipeline_variant_ids
+        if pipeline_variant_ids is not None
+        else (pipeline_cluster_cols or {})
+    )
 
     for pipeline_name, pipeline in trained_pipelines_copy.items():
         print(f"Salvando pipeline: {pipeline_name}")
@@ -512,12 +536,8 @@ def save_pipelines(
             joblib.dump(pipeline, filename)
 
         if experiment_context is not None:
-            col = (
-                explicit_cols[pipeline_name]
-                if pipeline_name in explicit_cols
-                else _infer_cluster_col_from_pipeline_name(pipeline_name)
-            )
-            binding = build_model_binding(experiment_context, cluster_col=col)
+            vid = _resolve_pipeline_variant_id(pipeline_name, explicit_vids)
+            binding = build_model_binding(experiment_context, variant_id=vid)
             meta_path = Path(trained_pipelines_path) / f"{pipeline_name}.meta.json"
             meta_path.write_text(
                 json.dumps(binding, indent=2, ensure_ascii=False),
@@ -530,13 +550,16 @@ def load_pipelines(
     *,
     experiment_context: ExperimentContext | None = None,
     require_binding: bool = False,
+    pipeline_variant_ids: dict[str, str | None] | None = None,
 ) -> dict:
     """Carrega pipelines previamente salvos.
 
     Reconstroi pipelines de Deep Neural Network associando o arquivo ``.keras``
     ao ``.joblib``. Quando ``require_binding=True`` ou ``experiment_context`` é
-    informado, exige o arquivo de vínculo ``.meta.json`` e valida compatibilidade,
-    rejeitando artefatos históricos sem vínculo com orientação clara.
+    informado, exige o arquivo de vínculo ``.meta.json`` (esquema ``v6``) e
+    valida compatibilidade usando ``pipeline_variant_ids`` (ou inferência pelo
+    casamento mais longo quando omitido), rejeitando artefatos históricos sem
+    vínculo com orientação clara.
     """
     trained_pipelines = {}
     
@@ -545,6 +568,7 @@ def load_pipelines(
         return trained_pipelines
 
     must_validate_binding = require_binding or experiment_context is not None
+    explicit_vids = pipeline_variant_ids or {}
 
     for file_path in os.listdir(trained_pipelines_path):
         full_path = os.path.join(trained_pipelines_path, file_path)
@@ -564,11 +588,20 @@ def load_pipelines(
                 binding = json.loads(meta_path.read_text(encoding="utf-8"))
                 validate_binding_structure(binding, source_name=meta_path.name)
                 if experiment_context is not None:
-                    expected_col = _infer_cluster_col_from_pipeline_name(pipeline_name)
+                    expected_vid = _resolve_pipeline_variant_id(pipeline_name, explicit_vids)
+                    if (
+                        pipeline_name in explicit_vids
+                        and expected_vid is None
+                        and binding.get("variant_id") is not None
+                    ):
+                        raise ValueError(
+                            f"Variante incompatível para '{pipeline_name}': modelo usa "
+                            f"{binding.get('variant_id')!r}, esperado None (baseline)."
+                        )
                     validate_model_binding(
                         binding,
                         experiment_context,
-                        expected_cluster_col=expected_col,
+                        expected_variant_id=expected_vid,
                     )
 
             print(f"Carregando pipeline: {pipeline_name}")

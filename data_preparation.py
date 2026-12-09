@@ -47,6 +47,7 @@ Persistência, recarga e aplicação em novo Evento sem PSA:
 
     from data_preparation import (
         assign_clusters_from_context,
+        assign_site_encodings_from_context,
         load_experiment_context,
         save_experiment_context,
         trace_contributing_records,
@@ -55,7 +56,7 @@ Persistência, recarga e aplicação em novo Evento sem PSA:
 
     save_experiment_context(prepared, "artifacts/v0005_context")
     ctx = load_experiment_context("artifacts/v0005_context")
-    df_new_labeled = assign_clusters_from_context(df_new_event, ctx, cluster_col="all")
+    df_new_labeled = assign_site_encodings_from_context(df_new_event, ctx, variants="all")
     contribs = trace_contributing_records(ctx, prepared.psa_bundle)
 
     # Vínculo com modelos treinados:
@@ -145,35 +146,37 @@ Política de contrato, limites e falhas
   ausência de comprovação do ótimo global levantam ``RuntimeError``.
 - **Persistência, rastreabilidade e vínculo de modelos**:
   ``save_experiment_context`` grava ``experiment_context.json`` (esquema
-  ``psa_v2_experiment_context_v5``, ``context_hash``, publicação, ``gcmt_mw``,
-  ``model_num_features``, ``outlier_features``, ``clustering_policy``, hashes dos
-  7 insumos, configuração sem ``test_event_count``, grade, política de histórico,
-  split pré/pós-LOF com protocolo ``known_stations_mw_stratified_v3`` e versão
-  ``3.0``, ``magnitude_envelope``, ``invariants`` com
-  ``test_mw_within_train_envelope``, estratos com limites e fechamento, alvo
-  racional normalizado, semente, hierarquia, política de desempate, controles
-  numéricos, seis objetivos, evidências de certificação e metadados por
-  representação com ``profile_method``, ``K`` e semente), ``support_counts.csv``
-  e ``profile_<representacao>.csv``. ``load_experiment_context`` verifica
-  integridade por ``context_hash`` e rejeita contextos anteriores
-  (``psa_v2_experiment_context_v1``, ``psa_v2_experiment_context_v2``,
-  ``psa_v2_experiment_context_v3`` e ``psa_v2_experiment_context_v4``),
-  ``test_event_count`` ou metadados adulterados (inclusive
-  ``model_num_features`` / ``outlier_features`` / ``clustering_policy`` mesmo
-  quando ``context_hash`` é recalculado) com ``ValueError``, sem migração
-  silenciosa. ``trace_contributing_records`` valida os hashes do ``PsaV2Bundle``
-  e rastreia ``record_id`` contribuintes apenas do treino pré-LOF.
-  ``assign_clusters_from_context`` atribui rótulos a estações conhecidas sem
-  exigir PSA e falha com ``ValueError`` para estação desconhecida.
+  ``psa_v2_experiment_context_v6``, ``context_hash``, publicação, ``gcmt_mw``,
+  ``model_num_features``, ``outlier_features``, ``site_encoding_policy``,
+  bloco ``site_encodings`` com ``site_encoding_specs``, mapas das três
+  codificações e ``wpca_explained_variance``, hashes dos 7 insumos, configuração
+  sem ``test_event_count``, grade, política de histórico, split pré/pós-LOF com
+  protocolo ``known_stations_mw_stratified_v3`` e versão ``3.0``,
+  ``magnitude_envelope``, ``invariants`` com ``test_mw_within_train_envelope``,
+  estratos com limites e fechamento, alvo racional normalizado, semente,
+  hierarquia, política de desempate, controles numéricos, seis objetivos,
+  evidências de certificação e metadados por representação ativa com
+  ``profile_method``, ``K`` e semente), ``support_counts.csv`` e
+  ``profile_<representacao>.csv`` apenas para os três perfis ativos.
+  ``load_experiment_context`` verifica integridade por ``context_hash`` e
+  rejeita contextos anteriores (``psa_v2_experiment_context_v1`` a ``v5``),
+  ``test_event_count``, ``spectral_vert_means`` ou metadados adulterados
+  (inclusive ``model_num_features`` / ``outlier_features`` /
+  ``site_encoding_policy`` / ``site_encodings`` mesmo quando ``context_hash``
+  é recalculado) com ``ValueError``, sem migração silenciosa.
+  ``trace_contributing_records`` valida os hashes do ``PsaV2Bundle`` e rastreia
+  ``record_id`` contribuintes apenas do treino pré-LOF.
+  ``assign_site_encodings_from_context`` (e ``assign_clusters_from_context`` para
+  ``hard_kmeans``) atribui codificações a estações conhecidas sem exigir PSA e
+  falha com ``ValueError`` para estação desconhecida ou variante inexistente.
   ``save_pipelines`` / ``load_pipelines`` (``evaluation.py``) vinculam modelos via
-  ``.meta.json`` (esquema ``psa_v2_model_binding_v5`` com identidade,
-  ``model_num_features``, ``clustering_policy``, parâmetros do protocolo de
-  split, ``magnitude_envelope_policy`` e ``train_pre_lof_mw_range``) e rejeitam
-  artefatos de protocolos anteriores (``psa_v2_model_binding_v1``,
-  ``psa_v2_model_binding_v2``, ``psa_v2_model_binding_v3`` e
-  ``psa_v2_model_binding_v4``), vínculos incompatíveis ou produtos históricos
-  sem vínculo (como os artefatos legados em ``paper_1_results_revised/``) com
-  orientação explícita.
+  ``.meta.json`` (esquema ``psa_v2_model_binding_v6`` com identidade,
+  ``model_num_features``, ``site_encoding_policy``, ``variant_id``,
+  ``variant_binding``, parâmetros do protocolo de split,
+  ``magnitude_envelope_policy`` e ``train_pre_lof_mw_range``) e rejeitam
+  artefatos de protocolos anteriores (``psa_v2_model_binding_v1`` a ``v5``),
+  vínculos incompatíveis ou produtos históricos sem vínculo (como os artefatos
+  legados em ``paper_1_results_revised/``) com orientação explícita.
 """
 
 from __future__ import annotations
@@ -185,9 +188,13 @@ from psa_v2 import (
     ExperimentContext,
     PreparedData,
     PsaV2Bundle,
+    SiteEncodingSpec,
     assign_clusters_from_context,
+    assign_site_encodings_from_context,
     build_experiment_context,
     build_model_binding,
+    build_site_encoding_policy,
+    build_site_encoding_spec,
     format_preparation_summary,
     load_experiment_context,
     prepare_v2_population,

@@ -88,7 +88,6 @@ def _make_controlled_experiment(tmp_path: Path) -> tuple[Any, Path, Path]:
             "spectral_coefs": 2,
             "spectral_means": 2,
             "spectral_horiz_means": 2,
-            "spectral_vert_means": 2,
         },
     }
     prepared = prepare_data(
@@ -121,22 +120,35 @@ def test_persistence_seam1_roundtrip_preserves_split_hashes_profiles_and_maps(
 
     import config
 
-    assert reloaded.schema_version == "psa_v2_experiment_context_v5"
+    assert reloaded.schema_version == "psa_v2_experiment_context_v6"
     assert reloaded.publication_version == "v0005"
     assert reloaded.analysis_magnitude_column == "gcmt_mw"
     assert reloaded.model_num_features == config.V2_MODEL_NUM_FEATURES
     assert reloaded.outlier_features == config.V2_OUTLIER_FEATURES
     expected_policy = {
+        "active_representations": [
+            "spectral_coefs",
+            "spectral_means",
+            "spectral_horiz_means",
+        ],
+        "encoding_modes": ["hard_kmeans", "kmeans_dist", "wpca"],
+        "k_values": {
+            "spectral_coefs": 2,
+            "spectral_means": 2,
+            "spectral_horiz_means": 2,
+        },
         "profile_method": "log_hv_and_gmpe_ols_s2s_v1",
         "period_weighting": "sqrt_delta_log_period",
         "scaling_policy": "none",
         "n_init": 50,
         "s2s_covariates": list(config.V2_MODEL_NUM_FEATURES),
+        "wpca_n_components_policy": "match_optimal_k",
+        "wpca_sign_policy": "max_abs_loading_positive",
     }
-    assert reloaded.clustering_policy == expected_policy
+    assert reloaded.site_encoding_policy == expected_policy
     assert "hv_epsilon" not in reloaded.config
     assert "hv_epsilon" not in reloaded.history_policy
-    assert "hv_epsilon" not in reloaded.clustering_policy
+    assert "hv_epsilon" not in reloaded.site_encoding_policy
     assert reloaded.context_hash == saved.context_hash
     assert len(reloaded.input_hashes) == 7
     assert reloaded.input_hashes == prepared.diagnostics["input_hashes"]
@@ -214,13 +226,11 @@ def test_persistence_seam1_roundtrip_preserves_split_hashes_profiles_and_maps(
         "spectral_coefs": "log_hv_geometric_mean",
         "spectral_means": "gmpe_ols_s2s_residual",
         "spectral_horiz_means": "gmpe_ols_s2s_residual",
-        "spectral_vert_means": "gmpe_ols_s2s_residual",
     }
     for rep in (
         "spectral_coefs",
         "spectral_means",
         "spectral_horiz_means",
-        "spectral_vert_means",
     ):
         pd.testing.assert_frame_equal(reloaded.profiles[rep], prepared.profiles[rep])
         assert reloaded.cluster_maps[rep] == prepared.cluster_maps[rep]
@@ -269,13 +279,14 @@ def _recompute_manifest_hash(context_dir: Path, manifest_payload: dict[str, Any]
         "analysis_magnitude_column": str(manifest_payload["analysis_magnitude_column"]),
         "model_num_features": list(manifest_payload["model_num_features"]),
         "outlier_features": list(manifest_payload["outlier_features"]),
-        "clustering_policy": manifest_payload["clustering_policy"],
+        "site_encoding_policy": manifest_payload["site_encoding_policy"],
         "input_hashes": dict(sorted(manifest_payload["input_hashes"].items())),
         "config": manifest_payload["config"],
         "period_grid": [float(p) for p in manifest_payload["period_grid"]],
         "history_policy": manifest_payload["history_policy"],
         "split": manifest_payload["split"],
         "representations": reps,
+        "site_encodings": manifest_payload["site_encodings"],
         "support_counts": {
             "columns": [str(c) for c in support_df.columns],
             "values": [[int(v) for v in row] for row in support_df.to_numpy()],
@@ -312,13 +323,14 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
     original_raw = manifest_path.read_text(encoding="utf-8")
     original_payload = json.loads(original_raw)
 
-    # 1) Contextos anteriores (v1, v2, v3 e v4) são rejeitados sem migração silenciosa
+    # 1) Contextos anteriores (v1, v2, v3, v4 e v5) são rejeitados sem migração silenciosa
     for legacy_idx, legacy_schema in enumerate(
         (
             "psa_v2_experiment_context_v1",
             "psa_v2_experiment_context_v2",
             "psa_v2_experiment_context_v3",
             "psa_v2_experiment_context_v4",
+            "psa_v2_experiment_context_v5",
         )
     ):
         legacy_dir = tmp_path / f"legacy_context_{legacy_idx}"
@@ -365,7 +377,7 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
         "target_test_ratio_rational",
         "objective_vector",
         "protocol_id",
-        "clustering_policy",
+        "site_encoding_policy",
         "profile_method",
     ):
         tampered = json.loads(original_raw)
@@ -373,8 +385,8 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
             tampered["split"]["split_info"]["target_test_ratio_rational"]["numerator"] = 2
         elif field_path == "objective_vector":
             tampered["split"]["split_info"]["objective_vector"][0] = 0.0
-        elif field_path == "clustering_policy":
-            tampered["clustering_policy"]["n_init"] = 10
+        elif field_path == "site_encoding_policy":
+            tampered["site_encoding_policy"]["n_init"] = 10
         elif field_path == "profile_method":
             tampered["representations"]["spectral_coefs"]["profile_method"] = "legacy_hv"
         else:
@@ -486,26 +498,26 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
             r"outlier_features",
         ),
         (
-            lambda p: p["clustering_policy"].__setitem__("profile_method", "legacy_hv"),
-            r"clustering_policy\.profile_method",
+            lambda p: p["site_encoding_policy"].__setitem__("profile_method", "legacy_hv"),
+            r"site_encoding_policy\.profile_method",
         ),
         (
-            lambda p: p["clustering_policy"].__setitem__("period_weighting", "uniform"),
-            r"clustering_policy\.period_weighting",
+            lambda p: p["site_encoding_policy"].__setitem__("period_weighting", "uniform"),
+            r"site_encoding_policy\.period_weighting",
         ),
         (
-            lambda p: p["clustering_policy"].__setitem__("scaling_policy", "minmax"),
-            r"clustering_policy\.scaling_policy",
+            lambda p: p["site_encoding_policy"].__setitem__("scaling_policy", "minmax"),
+            r"site_encoding_policy\.scaling_policy",
         ),
         (
-            lambda p: p["clustering_policy"].__setitem__("n_init", 10),
-            r"clustering_policy\.n_init",
+            lambda p: p["site_encoding_policy"].__setitem__("n_init", 10),
+            r"site_encoding_policy\.n_init",
         ),
         (
-            lambda p: p["clustering_policy"].__setitem__(
-                "s2s_covariates", list(reversed(p["clustering_policy"]["s2s_covariates"]))
+            lambda p: p["site_encoding_policy"].__setitem__(
+                "s2s_covariates", list(reversed(p["site_encoding_policy"]["s2s_covariates"]))
             ),
-            r"clustering_policy\.s2s_covariates",
+            r"site_encoding_policy\.s2s_covariates",
         ),
         (
             lambda p: p["representations"]["spectral_coefs"].__setitem__(
@@ -550,7 +562,7 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
             r"hv_epsilon",
         ),
         (
-            lambda p: p["clustering_policy"].__setitem__("hv_epsilon", 1e-6),
+            lambda p: p["site_encoding_policy"].__setitem__("hv_epsilon", 1e-6),
             r"hv_epsilon",
         ),
     ]
@@ -559,8 +571,8 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
         with pytest.raises(ValueError, match=pattern):
             load_experiment_context(context_dir)
 
-    # 4b) Omissão de model_num_features / outlier_features / clustering_policy e reordenação sem recálculo de hash
-    for missing_key in ("model_num_features", "outlier_features", "clustering_policy"):
+    # 4b) Omissão de model_num_features / outlier_features / site_encoding_policy e reordenação sem recálculo de hash
+    for missing_key in ("model_num_features", "outlier_features", "site_encoding_policy"):
         tampered_missing = copy.deepcopy(original_payload)
         tampered_missing.pop(missing_key, None)
         manifest_path.write_text(
@@ -595,9 +607,9 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
         save_experiment_context(tampered_features_ctx, tmp_path / "tampered_direct_features")
 
     tampered_policy_ctx = replace(
-        saved, clustering_policy={**saved.clustering_policy, "n_init": 10}
+        saved, site_encoding_policy={**saved.site_encoding_policy, "n_init": 10}
     )
-    with pytest.raises(ValueError, match="clustering_policy"):
+    with pytest.raises(ValueError, match="site_encoding_policy"):
         save_experiment_context(tampered_policy_ctx, tmp_path / "tampered_direct_policy")
 
     tampered_eps_ctx = replace(saved, history_policy={**saved.history_policy, "hv_epsilon": 1e-6})
@@ -612,7 +624,7 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
     support_df.to_csv(support_path, index_label="period_s")
     with pytest.raises(ValueError, match="context_hash"):
         load_experiment_context(context_dir)
-    assert original_payload["schema_version"] == "psa_v2_experiment_context_v5"
+    assert original_payload["schema_version"] == "psa_v2_experiment_context_v6"
 
 
 def test_persistence_seam2_trace_contributing_records_from_hashes_and_mask(
@@ -679,7 +691,6 @@ def test_persistence_seam3_assign_new_event_known_station_without_psa_and_reject
         ("spectral_coefs", "clusters_spectral_coefs"),
         ("spectral_means", "clusters_spectral_means"),
         ("spectral_horiz_means", "clusters_spectral_horiz_means"),
-        ("spectral_vert_means", "clusters_spectral_vert_means"),
     ):
         expected = [reloaded.cluster_maps[rep][s] for s in ("STA1", "STA2", "STA3")]
         assert assigned_all[col].tolist() == expected
@@ -747,32 +758,45 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
     import config
 
     expected_policy = {
+        "active_representations": [
+            "spectral_coefs",
+            "spectral_means",
+            "spectral_horiz_means",
+        ],
+        "encoding_modes": ["hard_kmeans", "kmeans_dist", "wpca"],
+        "k_values": {
+            "spectral_coefs": 2,
+            "spectral_means": 2,
+            "spectral_horiz_means": 2,
+        },
         "profile_method": "log_hv_and_gmpe_ols_s2s_v1",
         "period_weighting": "sqrt_delta_log_period",
         "scaling_policy": "none",
         "n_init": 50,
         "s2s_covariates": list(config.V2_MODEL_NUM_FEATURES),
+        "wpca_n_components_policy": "match_optimal_k",
+        "wpca_sign_policy": "max_abs_loading_positive",
     }
 
     baseline_binding = build_model_binding(reloaded, cluster_col=None)
-    assert baseline_binding["binding_schema_version"] == "psa_v2_model_binding_v5"
-    assert baseline_binding["context_schema_version"] == "psa_v2_experiment_context_v5"
-    assert baseline_binding["clustering_policy"] == expected_policy
-    assert baseline_binding["cluster_column"] is None
-    assert baseline_binding["representation_binding"] is None
+    assert baseline_binding["binding_schema_version"] == "psa_v2_model_binding_v6"
+    assert baseline_binding["context_schema_version"] == "psa_v2_experiment_context_v6"
+    assert baseline_binding["site_encoding_policy"] == expected_policy
+    assert baseline_binding["variant_id"] is None
+    assert baseline_binding["variant_binding"] is None
     validate_model_binding(baseline_binding, reloaded)
 
     coefs_binding = build_model_binding(reloaded, cluster_col="clusters_spectral_coefs")
-    assert coefs_binding["representation_binding"]["profile_method"] == "log_hv_geometric_mean"
+    assert coefs_binding["variant_binding"]["profile_method"] == "log_hv_geometric_mean"
     validate_model_binding(coefs_binding, reloaded)
 
     binding = build_model_binding(reloaded, cluster_col="clusters_spectral_means")
     env = reloaded.split["split_info"]["magnitude_envelope"]
-    assert binding["binding_schema_version"] == "psa_v2_model_binding_v5"
-    assert binding["context_schema_version"] == "psa_v2_experiment_context_v5"
+    assert binding["binding_schema_version"] == "psa_v2_model_binding_v6"
+    assert binding["context_schema_version"] == "psa_v2_experiment_context_v6"
     assert binding["model_num_features"] == config.V2_MODEL_NUM_FEATURES
-    assert binding["clustering_policy"] == expected_policy
-    assert binding["representation_binding"]["profile_method"] == "gmpe_ols_s2s_residual"
+    assert binding["site_encoding_policy"] == expected_policy
+    assert binding["variant_binding"]["profile_method"] == "gmpe_ols_s2s_residual"
     assert binding["split_protocol"]["protocol_id"] == "known_stations_mw_stratified_v3"
     assert binding["split_protocol"]["protocol_version"] == "3.0"
     assert (
@@ -864,23 +888,23 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
             r"model_num_features",
         ),
         (
-            lambda m: m.pop("clustering_policy", None),
-            r"clustering_policy",
+            lambda m: m.pop("site_encoding_policy", None),
+            r"site_encoding_policy",
         ),
         (
-            lambda m: m["clustering_policy"].__setitem__("n_init", 10),
-            r"clustering_policy\.n_init",
+            lambda m: m["site_encoding_policy"].__setitem__("n_init", 10),
+            r"site_encoding_policy\.n_init",
         ),
         (
-            lambda m: m["clustering_policy"].__setitem__("hv_epsilon", 1e-6),
+            lambda m: m["site_encoding_policy"].__setitem__("hv_epsilon", 1e-6),
             r"hv_epsilon",
         ),
         (
-            lambda m: m["representation_binding"].pop("profile_method", None),
-            r"profile_method",
+            lambda m: m["variant_binding"].pop("profile_method", None),
+            r"profile_method|campos ausentes",
         ),
         (
-            lambda m: m["representation_binding"].__setitem__(
+            lambda m: m["variant_binding"].__setitem__(
                 "profile_method", "log_hv_geometric_mean"
             ),
             r"profile_method",
@@ -901,15 +925,15 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
     with pytest.raises(ValueError, match="model_num_features"):
         load_pipelines(str(bound_dir), experiment_context=reloaded, require_binding=True)
 
-    # Divergência de clustering_policy e representation_binding.profile_method é diagnosticada ANTES de context_hash
+    # Divergência de site_encoding_policy e variant_binding.profile_method é diagnosticada ANTES de context_hash
     divergent_policy_binding = json.loads(original_meta_raw)
-    divergent_policy_binding["clustering_policy"]["n_init"] = 10
+    divergent_policy_binding["site_encoding_policy"]["n_init"] = 10
     divergent_policy_binding["context_hash"] = "0" * 64
-    with pytest.raises(ValueError, match="clustering_policy"):
+    with pytest.raises(ValueError, match="site_encoding_policy"):
         validate_model_binding(divergent_policy_binding, reloaded)
 
     divergent_rep_binding = json.loads(original_meta_raw)
-    divergent_rep_binding["representation_binding"]["profile_method"] = "custom_s2s_method"
+    divergent_rep_binding["variant_binding"]["profile_method"] = "custom_s2s_method"
     divergent_rep_binding["context_hash"] = "0" * 64
     with pytest.raises(ValueError, match="profile_method"):
         validate_model_binding(divergent_rep_binding, reloaded)
@@ -931,12 +955,13 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
     with pytest.raises(ValueError, match="(?i)target_test_ratio_rational|alvo"):
         load_pipelines(str(bound_dir), experiment_context=reloaded, require_binding=True)
 
-    # Vínculos anteriores (v1, v2, v3 e v4) são rejeitados com orientação de regeneração e retreinamento
+    # Vínculos anteriores (v1, v2, v3, v4 e v5) são rejeitados com orientação de regeneração e retreinamento
     for legacy_version in (
         "psa_v2_model_binding_v1",
         "psa_v2_model_binding_v2",
         "psa_v2_model_binding_v3",
         "psa_v2_model_binding_v4",
+        "psa_v2_model_binding_v5",
     ):
         legacy_meta = json.loads(original_meta_raw)
         legacy_meta["binding_schema_version"] = legacy_version
@@ -981,16 +1006,16 @@ def test_persistence_existing_v4_scientific_results_preserved_readonly_and_rejec
 
     manifest_path = context_dir / "experiment_context.json"
     schema_version = json.loads(manifest_path.read_text(encoding="utf-8")).get("schema_version")
-    if schema_version == "psa_v2_experiment_context_v5":
+    if schema_version == "psa_v2_experiment_context_v6":
         loaded_ctx = load_experiment_context(context_dir)
-        assert loaded_ctx.schema_version == "psa_v2_experiment_context_v5"
+        assert loaded_ctx.schema_version == "psa_v2_experiment_context_v6"
         loaded_pipes = load_pipelines(pipelines_dir, require_binding=True)
         assert loaded_pipes
     else:
-        with pytest.raises(ValueError, match="psa_v2_experiment_context_v4|incompatível|v5"):
+        with pytest.raises(ValueError, match="psa_v2_experiment_context_v[345]|incompatível|v6"):
             load_experiment_context(context_dir)
 
-        with pytest.raises(ValueError, match="psa_v2_model_binding_v4|incompatível|v5"):
+        with pytest.raises(ValueError, match="psa_v2_model_binding_v[345]|incompatível|v6"):
             load_pipelines(pipelines_dir, require_binding=True)
 
     hashes_after = {
@@ -1023,7 +1048,6 @@ def test_persistence_use_lof_roundtrip_tampering_and_v5_backcompat(tmp_path: Pat
                 "spectral_coefs": 2,
                 "spectral_means": 2,
                 "spectral_horiz_means": 2,
-                "spectral_vert_means": 2,
             },
         },
     )
@@ -1034,7 +1058,7 @@ def test_persistence_use_lof_roundtrip_tampering_and_v5_backcompat(tmp_path: Pat
     ctx_off = save_experiment_context(prepared_off, dir_off)
     reloaded_off = load_experiment_context(dir_off)
 
-    assert reloaded_off.schema_version == "psa_v2_experiment_context_v5"
+    assert reloaded_off.schema_version == "psa_v2_experiment_context_v6"
     assert reloaded_off.config["use_lof"] is False
     assert reloaded_off.history_policy["lof_applied_to"] == "none"
     assert reloaded_off.split["lof_removed_record_ids"] == []
@@ -1048,7 +1072,7 @@ def test_persistence_use_lof_roundtrip_tampering_and_v5_backcompat(tmp_path: Pat
     pd.testing.assert_frame_equal(reloaded_off.support_counts, ctx_on.support_counts)
 
     binding_off = build_model_binding(reloaded_off, cluster_col="clusters_spectral_means")
-    assert binding_off["binding_schema_version"] == "psa_v2_model_binding_v5"
+    assert binding_off["binding_schema_version"] == "psa_v2_model_binding_v6"
 
     def _recompute_hash_and_write(manifest_path: Path, payload: dict[str, Any], ctx_ref) -> None:
         representations_clean = {
@@ -1061,13 +1085,14 @@ def test_persistence_use_lof_roundtrip_tampering_and_v5_backcompat(tmp_path: Pat
             analysis_magnitude_column=payload["analysis_magnitude_column"],
             model_num_features=payload["model_num_features"],
             outlier_features=payload["outlier_features"],
-            clustering_policy=payload["clustering_policy"],
+            site_encoding_policy=payload["site_encoding_policy"],
             input_hashes=payload["input_hashes"],
             config_payload=payload["config"],
             period_grid=payload["period_grid"],
             history_policy=payload["history_policy"],
             split_payload=payload["split"],
             representations_payload=representations_clean,
+            site_encodings_payload=payload["site_encodings"],
             support_counts=ctx_ref.support_counts,
             profiles=ctx_ref.profiles,
         )
