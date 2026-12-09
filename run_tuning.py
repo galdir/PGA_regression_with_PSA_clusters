@@ -36,26 +36,33 @@ Como executar
     # Otimizar DNN base com 30 tentativas
     python run_tuning.py --model dnn --trials 30
 
-    # Otimizar XGBoost com uma representação específica de cluster
-    python run_tuning.py --model xgb --cluster clusters_spectral_means
+    # Otimizar XGBoost com uma variante específica de codificação espectral
+    python run_tuning.py --model xgb --variant wpca_spectral_means
 
-    # Otimizar XGBoost em lote para todos os clusters de estação configurados
+    # Otimizar XGBoost em lote para um modo de codificação ou todas as 9 variantes
+    python run_tuning.py --model xgb --encoding wpca
+    python run_tuning.py --model xgb --encoding all
+
+    # Alias retrocompatível por --cluster
+    python run_tuning.py --model xgb --cluster clusters_spectral_means
     python run_tuning.py --model xgb --cluster all
 
 Argumentos
 ----------
---model   : (Obrigatório) ``rf``, ``xgb`` ou ``dnn``.
---trials  : (Opcional) Número máximo de iterações. Padrão: 500 para RF/XGB, 100 para DNN.
---cluster : (Opcional) Coluna de cluster de ``config.CLUSTER_COLUMNS``, ``all`` (todos os clusters em lote) ou ``none`` (padrão).
+--model    : (Obrigatório) ``rf``, ``xgb`` ou ``dnn``.
+--trials   : (Opcional) Número máximo de iterações. Padrão: 500 para RF/XGB, 100 para DNN.
+--encoding : (Opcional) ``none``, ``hard_kmeans``, ``kmeans_dist``, ``wpca`` ou ``all``.
+--variant  : (Opcional) Identificador de variante canônica (``clusters_<rep>``, ``kmeans_dist_<rep>`` ou ``wpca_<rep>``).
+--cluster  : (Opcional) Alias retrocompatível para ``none``, ``all`` ou um ``variant_id`` (padrão: ``none``).
 
 Saída e efeitos observáveis
 ---------------------------
-Grava ``tuning_results_<modelo>[_<cluster>].json`` em ``config.RESULTS_DIR`` com
+Grava ``tuning_results_<modelo>[_<variant_id>].json`` em ``config.RESULTS_DIR`` com
 ``objective_metric`` igual a ``"neg_log_rmse"``, ``best_score_neg_log_rmse`` e
-``best_params``. Com ``--cluster all``, grava incrementalmente um arquivo JSON
-para cada coluna de ``config.CLUSTER_COLUMNS`` (sem gerar o arquivo base sem
-cluster), sobrescrevendo arquivos pré-existentes e interrompendo imediatamente
-(fail-fast) em caso de falha, preservando os arquivos já concluídos.
+``best_params``. Com ``--encoding all`` (ou ``--cluster all``), grava incrementalmente
+um arquivo JSON para cada uma das 9 variantes canônicas (sem gerar o arquivo base),
+sobrescrevendo arquivos pré-existentes e interrompendo imediatamente (fail-fast) em
+caso de falha, preservando os arquivos já concluídos.
 
 Nota metodológica
 -----------------
@@ -76,15 +83,104 @@ os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
 
 import config
 from data_preparation import format_preparation_summary, prepare_data
-from modeling import get_preprocessor, tune_dnn, tune_random_forest, tune_xgboost
+from modeling import get_variant_preprocessor, tune_dnn, tune_random_forest, tune_xgboost
+from psa_v2 import SITE_ENCODING_MODES, VARIANT_ID_TO_REP_MODE, SiteEncodingSpec
 
 _DEFAULT_TRIALS = {"rf": 500, "xgb": 500, "dnn": 100}
+_VALID_ENCODINGS = ("none", *SITE_ENCODING_MODES, "all")
+
+
+def _resolve_tuning_targets(
+    *,
+    encoding: str | None,
+    variant: str | None,
+    cluster: str,
+) -> tuple[str, list[str] | None, bool]:
+    """Resolve o alvo de preparação, as variantes a otimizar e o modo de execução.
+
+    Retorna ``(prepare_target, target_variants, is_batch)``, onde:
+    - ``prepare_target`` é o valor encaminhado a ``prepare_data(cluster_col=...)``
+      (``'none'``, ``'all'`` ou um ``variant_id``);
+    - ``target_variants`` é ``None`` no baseline ou a lista ordenada de ``variant_id``;
+    - ``is_batch`` é ``True`` para ``encoding='all'``, ``encoding=<modo>`` sem
+      ``variant`` ou ``cluster='all'``.
+
+    ``variant`` e ``cluster`` (quando diferente de ``'none'``/``'all'``) devem
+    ser compatíveis entre si e com ``encoding``; combinações conflitantes
+    levantam ``ValueError``.
+    """
+    valid_clusters = ("none", "all", *VARIANT_ID_TO_REP_MODE.keys())
+    if not isinstance(cluster, str) or cluster not in valid_clusters:
+        raise ValueError(
+            f"Valor inválido para cluster: {cluster!r}. "
+            f"Opções aceitas: {', '.join(valid_clusters)}."
+        )
+
+    if encoding is not None and (not isinstance(encoding, str) or encoding not in _VALID_ENCODINGS):
+        raise ValueError(
+            f"Valor inválido para encoding: {encoding!r}. "
+            f"Opções aceitas: {', '.join(_VALID_ENCODINGS)}."
+        )
+
+    if variant is not None and (not isinstance(variant, str) or variant not in VARIANT_ID_TO_REP_MODE):
+        raise ValueError(
+            f"Variante inválida: {variant!r}. "
+            f"Opções aceitas: {', '.join(VARIANT_ID_TO_REP_MODE.keys())}."
+        )
+
+    if variant is not None and cluster != "none" and cluster != variant:
+        raise ValueError(
+            f"Combinação incompatível entre variant={variant!r} e cluster={cluster!r}."
+        )
+
+    explicit_variant = variant if variant is not None else (
+        cluster if cluster in VARIANT_ID_TO_REP_MODE else None
+    )
+
+    if encoding is None:
+        if explicit_variant is not None:
+            return explicit_variant, [explicit_variant], False
+        if cluster == "all":
+            return "all", list(VARIANT_ID_TO_REP_MODE.keys()), True
+        return "none", None, False
+
+    if encoding == "none":
+        if explicit_variant is not None or cluster == "all":
+            raise ValueError(
+                f"Combinação incompatível: encoding='none' não pode ser usado com "
+                f"variant={explicit_variant or cluster!r}."
+            )
+        return "none", None, False
+
+    if encoding == "all":
+        if explicit_variant is not None:
+            return explicit_variant, [explicit_variant], False
+        return "all", list(VARIANT_ID_TO_REP_MODE.keys()), True
+
+    # encoding em SITE_ENCODING_MODES
+    if cluster == "all":
+        raise ValueError(
+            f"Combinação incompatível: encoding={encoding!r} não pode ser usado com cluster='all'."
+        )
+    if explicit_variant is not None:
+        _, variant_mode = VARIANT_ID_TO_REP_MODE[explicit_variant]
+        if variant_mode != encoding:
+            raise ValueError(
+                f"Combinação incompatível: encoding={encoding!r} não contém a variante "
+                f"{explicit_variant!r} (modo={variant_mode!r})."
+            )
+        return explicit_variant, [explicit_variant], False
+
+    mode_variants = [
+        vid for vid, (_, mode) in VARIANT_ID_TO_REP_MODE.items() if mode == encoding
+    ]
+    return "all", mode_variants, True
 
 
 def _run_single_target_tuning(
     *,
     model: str,
-    cluster_target: str,
+    spec: SiteEncodingSpec | None,
     X_train: Any,
     y_train: Any,
     groups: Any,
@@ -93,23 +189,21 @@ def _run_single_target_tuning(
     random_state: int,
     results_dir: Path,
 ) -> dict[str, Any]:
-    """Executa o tuning de um único alvo (``'none'`` ou coluna de cluster) e grava o JSON."""
-    if cluster_target != "none":
-        preprocessor = get_preprocessor(
-            num_attributes=config.V2_MODEL_NUM_FEATURES,
-            cat_attributes=[cluster_target],
-        )
-        output_suffix = f"_{model}_{cluster_target}"
+    """Executa o tuning de um único alvo (``None`` para baseline ou ``SiteEncodingSpec``) e grava o JSON."""
+    preprocessor = get_variant_preprocessor(spec)
+    if spec is not None:
+        output_suffix = f"_{model}_{spec.variant_id}"
+        target_label = spec.variant_id
     else:
-        preprocessor = get_preprocessor(num_attributes=config.V2_MODEL_NUM_FEATURES)
         output_suffix = f"_{model}"
+        target_label = "none"
 
     results_dir.mkdir(parents=True, exist_ok=True)
     results_file = results_dir / f"tuning_results{output_suffix}.json"
 
     print(
         f"\nIniciando busca de hiperparâmetros para: {model.upper()} "
-        f"(Cluster: {cluster_target} | Magnitude: {config.ANALYSIS_MAGNITUDE_COLUMN})"
+        f"(Variante: {target_label} | Magnitude: {config.ANALYSIS_MAGNITUDE_COLUMN})"
     )
     print(f"Máximo de iterações definidas: {n_trials}")
 
@@ -147,6 +241,8 @@ def run_tuning_flow(
     *,
     model: str,
     cluster: str = "none",
+    encoding: str | None = None,
+    variant: str | None = None,
     trials: int | None = None,
     pga_path: str | Path | None = None,
     psa_v2_dir: str | Path | None = None,
@@ -162,8 +258,13 @@ def run_tuning_flow(
     model:
         Identificador do modelo (``'rf'``, ``'xgb'`` ou ``'dnn'``).
     cluster:
-        Coluna de cluster de ``config.CLUSTER_COLUMNS``, ``'none'`` (padrão)
-        ou ``'all'`` para executar em lote todas as representações configuradas.
+        Alias retrocompatível para ``'none'`` (padrão), ``'all'`` ou um ``variant_id``.
+    encoding:
+        Filtro opcional de codificação (``'none'``, ``'hard_kmeans'``,
+        ``'kmeans_dist'``, ``'wpca'`` ou ``'all'``).
+    variant:
+        Identificador específico de variante (``clusters_<rep>``,
+        ``kmeans_dist_<rep>`` ou ``wpca_<rep>``).
     trials:
         Número máximo de iterações; quando omitido, usa o padrão do modelo.
     pga_path, psa_v2_dir, prep_config, random_state:
@@ -173,33 +274,33 @@ def run_tuning_flow(
         Os arquivos ``tuning_results_*.json`` mantêm o formato atual sem
         registrar ou validar ``use_lof``.
     results_dir:
-        Diretório onde ``tuning_results_<modelo>[_<cluster>].json`` será gravado.
+        Diretório onde ``tuning_results_<modelo>[_<variant_id>].json`` será gravado.
     tuners:
         Mapeamento opcional ``model -> callable`` substituto para testes de integração.
 
     Retorno
     -------
     dict[str, Any]
-        Para chamadas unitárias (``'none'`` ou cluster específico), retorna
-        ``{'prepared', 'results', 'results_file'}``. Para ``cluster='all'``,
-        retorna ``{'prepared', 'runs'}``, com ``runs`` indexado pelo nome da
-        coluna de cluster na ordem de ``config.CLUSTER_COLUMNS``.
+        Para chamadas unitárias (baseline ou variante específica), retorna
+        ``{'prepared', 'results', 'results_file'}``. Para execuções em lote
+        (``encoding='all'``, ``encoding=<modo>`` ou ``cluster='all'``), retorna
+        ``{'prepared', 'runs'}``, com ``runs`` indexado por ``variant_id`` na
+        ordem canônica.
 
     Exceções
     --------
     ValueError, FileNotFoundError, RuntimeError
-        Levantadas para modelo/cluster inválido, coluna de cluster ausente,
-        falha na preparação ou ausência de ``train_df``.
+        Levantadas para modelo/encoding/variante inválido, combinação
+        incompatível, coluna ausente, falha na preparação ou ausência de ``train_df``.
     """
     if model not in _DEFAULT_TRIALS:
         raise ValueError(f"Modelo inválido para tuning: '{model}'.")
 
-    valid_clusters = ("none", "all", *config.CLUSTER_COLUMNS)
-    if not isinstance(cluster, str) or cluster not in valid_clusters:
-        raise ValueError(
-            f"Valor inválido para cluster: {cluster!r}. "
-            f"Opções aceitas: {', '.join(valid_clusters)}."
-        )
+    prepare_target, target_variants, is_batch = _resolve_tuning_targets(
+        encoding=encoding,
+        variant=variant,
+        cluster=cluster,
+    )
 
     resolved_random_state = (
         config.RANDOM_STATE if random_state is None else random_state
@@ -208,7 +309,7 @@ def run_tuning_flow(
     resolved_trials = trials if trials is not None else _DEFAULT_TRIALS[model]
 
     prepared = prepare_data(
-        cluster_col=cluster,
+        cluster_col=prepare_target,
         pga_path=pga_path,
         psa_v2_dir=psa_v2_dir,
         random_state=resolved_random_state,
@@ -221,17 +322,25 @@ def run_tuning_flow(
     print(format_preparation_summary(prepared))
 
     df_train = prepared.train_df
-    required_clusters = (
-        tuple(config.CLUSTER_COLUMNS)
-        if cluster == "all"
-        else (() if cluster == "none" else (cluster,))
-    )
-    missing_clusters = [col for col in required_clusters if col not in df_train.columns]
-    if missing_clusters:
-        raise ValueError(
-            "Coluna(s) de cluster ausente(s) no conjunto de treino preparado: "
-            f"{', '.join(missing_clusters)}."
-        )
+    specs = prepared.site_encoding_specs or {}
+    if target_variants is not None:
+        missing_specs = [vid for vid in target_variants if vid not in specs]
+        if missing_specs:
+            raise ValueError(
+                "Variante(s) ausente(s) na preparação: "
+                f"{', '.join(missing_specs)}."
+            )
+        missing_cols = [
+            col
+            for vid in target_variants
+            for col in specs[vid].feature_cols
+            if col not in df_train.columns
+        ]
+        if missing_cols:
+            raise ValueError(
+                "Coluna(s) de codificação ausente(s) no conjunto de treino preparado: "
+                f"{', '.join(missing_cols)}."
+            )
 
     X_train = df_train.drop(columns=["peak_ground_acceleration"])
     y_train = df_train["peak_ground_acceleration"]
@@ -244,11 +353,11 @@ def run_tuning_flow(
     }
     tuner_fn = tuner_map[model]
 
-    if cluster == "all":
+    if is_batch and target_variants is not None:
         runs = {
-            cluster_target: _run_single_target_tuning(
+            vid: _run_single_target_tuning(
                 model=model,
-                cluster_target=cluster_target,
+                spec=specs[vid],
                 X_train=X_train,
                 y_train=y_train,
                 groups=groups,
@@ -257,16 +366,17 @@ def run_tuning_flow(
                 random_state=resolved_random_state,
                 results_dir=resolved_results_dir,
             )
-            for cluster_target in config.CLUSTER_COLUMNS
+            for vid in target_variants
         }
         return {
             "prepared": prepared,
             "runs": runs,
         }
 
+    single_spec = specs[target_variants[0]] if target_variants is not None else None
     single_run = _run_single_target_tuning(
         model=model,
-        cluster_target=cluster,
+        spec=single_spec,
         X_train=X_train,
         y_train=y_train,
         groups=groups,
@@ -300,22 +410,45 @@ def main() -> None:
         help="Número de iterações máximas (Padrão: 500 para RF/XGB, 100 para DNN)",
     )
     parser.add_argument(
+        "--encoding",
+        type=str,
+        default=None,
+        choices=list(_VALID_ENCODINGS),
+        help=(
+            "Modo de codificação espectral ('none', 'hard_kmeans', "
+            "'kmeans_dist', 'wpca' ou 'all')"
+        ),
+    )
+    parser.add_argument(
+        "--variant",
+        type=str,
+        default=None,
+        choices=list(VARIANT_ID_TO_REP_MODE.keys()),
+        help="Variante específica de codificação espectral para otimizar",
+    )
+    parser.add_argument(
         "--cluster",
         type=str,
         default="none",
-        choices=["none", "all"] + config.CLUSTER_COLUMNS,
+        choices=["none", "all"] + list(VARIANT_ID_TO_REP_MODE.keys()),
         help=(
-            "Atributo de cluster para otimizar, 'all' para todos os clusters "
-            "configurados, ou 'none' para modelo base (padrão: 'none')"
+            "Alias retrocompatível: variante/coluna de cluster, 'all' para todas "
+            "as variantes ou 'none' para modelo base (padrão: 'none')"
         ),
     )
     args = parser.parse_args()
 
-    run_tuning_flow(
-        model=args.model,
-        cluster=args.cluster,
-        trials=args.trials,
-    )
+    flow_kwargs: dict[str, Any] = {
+        "model": args.model,
+        "cluster": args.cluster,
+        "trials": args.trials,
+    }
+    if args.encoding is not None:
+        flow_kwargs["encoding"] = args.encoding
+    if args.variant is not None:
+        flow_kwargs["variant"] = args.variant
+
+    run_tuning_flow(**flow_kwargs)
 
 
 if __name__ == "__main__":

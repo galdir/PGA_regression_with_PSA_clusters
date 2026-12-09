@@ -82,7 +82,9 @@ from data_preparation import (
     save_experiment_context,
 )
 from evaluation import (
+    compute_paired_block_bootstrap,
     compute_regression_metrics,
+    compute_residual_decomposition,
     load_pipelines,
     model_experiment,
     predict_linear_pga,
@@ -97,8 +99,22 @@ from modeling import (
     build_polynomial_regression,
     build_random_forest,
     build_xgboost,
-    get_preprocessor,
+    get_variant_preprocessor,
 )
+from psa_v2 import VARIANT_ID_TO_REP_MODE
+
+PAIRED_BOOTSTRAP_COLUMNS = [
+    "model_name",
+    "baseline_model",
+    "delta_log_rmse",
+    "log_rmse_ci_lower",
+    "log_rmse_ci_upper",
+    "log_rmse_p_value",
+    "delta_lin_rmse",
+    "lin_rmse_ci_lower",
+    "lin_rmse_ci_upper",
+    "lin_rmse_p_value",
+]
 
 
 def set_global_seeds(seed: int) -> None:
@@ -315,6 +331,95 @@ def _train_regression_suite(
     )
 
 
+def _compute_residual_and_bootstrap_tables(
+    df_test: pd.DataFrame,
+    trained_pipelines: dict[str, Pipeline],
+    pipeline_baseline_models: dict[str, str],
+    *,
+    random_state: int,
+) -> tuple[dict[str, dict[str, float]], pd.DataFrame]:
+    """Calcula decomposição de resíduos e *block bootstrap* pareado em ``df_test``.
+
+    Parâmetros
+    ----------
+    df_test : pandas.DataFrame
+        Conjunto de teste contendo ``peak_ground_acceleration``, ``seismic_id``
+        e ``station_key``.
+    trained_pipelines : dict[str, Pipeline]
+        Pipelines treinados indexados por ``model_name``.
+    pipeline_baseline_models : dict[str, str]
+        Mapeamento ``model_name -> baseline_model`` apenas para modelos variantes
+        que devem ser comparados ao respectivo regressor baseline.
+    random_state : int
+        Semente determinística encaminhada para ``compute_paired_block_bootstrap``.
+
+    Retorno
+    -------
+    tuple[dict[str, dict[str, float]], pandas.DataFrame]
+        ``(extra_metrics, bootstrap_df)``, onde ``extra_metrics`` mapeia
+        ``model_name`` para ``{"sigma_total", "tau", "phi_s2s", "phi_ss"}`` e
+        ``bootstrap_df`` possui as colunas de ``PAIRED_BOOTSTRAP_COLUMNS``.
+    """
+    y_true = df_test["peak_ground_acceleration"]
+    seismic_ids = df_test["seismic_id"]
+    station_keys = df_test["station_key"]
+
+    preds_by_model: dict[str, np.ndarray] = {}
+    extra_metrics: dict[str, dict[str, float]] = {}
+    for model_name, pipeline in trained_pipelines.items():
+        preds = predict_linear_pga(model_name, pipeline, df_test)
+        preds_by_model[model_name] = preds
+        decomp = compute_residual_decomposition(
+            y_true,
+            preds,
+            seismic_ids,
+            station_keys,
+        )
+        extra_metrics[model_name] = {
+            "sigma_total": float(decomp["sigma_total"]),
+            "tau": float(decomp["tau"]),
+            "phi_s2s": float(decomp["phi_s2s"]),
+            "phi_ss": float(decomp["phi_ss"]),
+        }
+
+    bootstrap_rows: list[dict[str, Any]] = []
+    for model_name, baseline_model in pipeline_baseline_models.items():
+        if model_name not in preds_by_model or baseline_model not in preds_by_model:
+            continue
+
+        boot = compute_paired_block_bootstrap(
+            y_true,
+            preds_by_model[model_name],
+            preds_by_model[baseline_model],
+            seismic_ids,
+            random_state=random_state,
+        )
+        row: dict[str, Any] = {
+            "model_name": model_name,
+            "baseline_model": baseline_model,
+        }
+        for col in PAIRED_BOOTSTRAP_COLUMNS[2:]:
+            row[col] = boot[col]
+        bootstrap_rows.append(row)
+
+    bootstrap_df = pd.DataFrame(bootstrap_rows, columns=PAIRED_BOOTSTRAP_COLUMNS)
+    return extra_metrics, bootstrap_df
+
+
+def _resolve_suite_tuned_params(
+    variant_id: str | None,
+    results_dir: Path,
+    base_params: dict[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Carrega hiperparâmetros por variante com fallback para o tuning base e ``{}``."""
+    if variant_id is None or not config.USE_CLUSTER_SPECIFIC_TUNING:
+        return base_params
+    return {
+        model_key: _get_tuned_params(f"{model_key}_{variant_id}", results_dir) or params
+        for model_key, params in base_params.items()
+    }
+
+
 def run_training_pipeline(
     *,
     pga_path: str | Path | None = None,
@@ -323,6 +428,7 @@ def run_training_pipeline(
     results_dir: str | Path | None = None,
     trained_pipelines_dir: str | Path | None = None,
     context_dir: str | Path | None = None,
+    variants: list[str] | None = None,
     cluster_cols: list[str] | None = None,
     random_state: int | None = None,
     train_fn: Callable[[pd.DataFrame, pd.DataFrame, Any, str, str | None], Pipeline]
@@ -340,10 +446,13 @@ def run_training_pipeline(
         herdado de ``config.USE_LOF_OUTLIER_REMOVAL = False``, ADR 0007).
     results_dir, trained_pipelines_dir, context_dir:
         Diretórios de saída para métricas, pipelines vinculados e ``ExperimentContext``.
+    variants:
+        Lista de ``variant_id`` avaliadas além do modelo base (padrão: todas as
+        nove variantes canônicas de ``VARIANT_ID_TO_REP_MODE``).
     cluster_cols:
-        Colunas de cluster avaliadas além do modelo base (padrão: ``config.CLUSTER_COLUMNS``).
+        Alias retrocompatível para ``variants`` quando ``variants`` é omitido.
     train_fn:
-        Treinador substituto opcional ``(df_train, df_test, preprocessor, model_name, cluster_col) -> Pipeline``
+        Treinador substituto opcional ``(df_train, df_test, preprocessor, model_name, variant_id) -> Pipeline``
         para testes de integração sem ajuste científico completo.
     load_existing:
         Quando ``True``, recarrega pipelines existentes validando vínculo via ``ExperimentContext``.
@@ -359,8 +468,9 @@ def run_training_pipeline(
     Exceções
     --------
     ValueError, FileNotFoundError, RuntimeError
-        Levantadas quando a preparação falha, o split está incompleto ou pipelines
-        carregados são legados/incompatíveis com o ``ExperimentContext``.
+        Levantadas quando a preparação falha, o split está incompleto, alguma
+        variante é desconhecida ou pipelines carregados são legados/incompatíveis
+        com o ``ExperimentContext``.
     """
     resolved_random_state = (
         config.RANDOM_STATE if random_state is None else random_state
@@ -372,9 +482,19 @@ def run_training_pipeline(
     resolved_context_dir = Path(
         context_dir or (resolved_results_dir / "experiment_context")
     )
-    resolved_cluster_cols = (
-        list(cluster_cols) if cluster_cols is not None else list(config.CLUSTER_COLUMNS)
-    )
+    if variants is not None:
+        resolved_variants = list(variants)
+    elif cluster_cols is not None:
+        resolved_variants = list(cluster_cols)
+    else:
+        resolved_variants = list(VARIANT_ID_TO_REP_MODE.keys())
+
+    unknown_variants = [v for v in resolved_variants if v not in VARIANT_ID_TO_REP_MODE]
+    if unknown_variants:
+        raise ValueError(
+            f"Variante(s) desconhecida(s) em run_training_pipeline: {', '.join(unknown_variants)}."
+        )
+
     resolved_load_existing = (
         config.LOAD_TRAINED_MODELS if load_existing is None else load_existing
     )
@@ -411,6 +531,8 @@ def run_training_pipeline(
 
     experiments: dict[str, list[float]] = {}
     trained_pipelines: dict[str, Pipeline] = {}
+    pipeline_variant_ids: dict[str, str | None] = {}
+    pipeline_baseline_models: dict[str, str] = {}
 
     if resolved_load_existing:
         print("\n2. Carregando pipelines existentes vinculados ao ExperimentContext...")
@@ -427,11 +549,12 @@ def run_training_pipeline(
             experiments[model_name] = metrics
     else:
         print("\n2. Preparando e treinando modelos com V2_MODEL_NUM_FEATURES (gcmt_mw)...")
-        rf_params = _get_tuned_params("rf", resolved_results_dir)
-        xgb_params = _get_tuned_params("xgb", resolved_results_dir)
-        dnn_params = _get_tuned_params("dnn", resolved_results_dir)
+        base_params = {
+            model_key: _get_tuned_params(model_key, resolved_results_dir)
+            for model_key in ("rf", "xgb", "dnn")
+        }
 
-        preprocessor_base = get_preprocessor(num_attributes=config.V2_MODEL_NUM_FEATURES)
+        preprocessor_base = get_variant_preprocessor(None)
 
         if train_fn is not None:
             _train_variant_with_surrogate(
@@ -444,83 +567,93 @@ def run_training_pipeline(
                 experiments,
                 trained_pipelines,
             )
+            pipeline_variant_ids["Base Surrogate"] = None
         else:
+            before_keys = set(trained_pipelines.keys())
             _train_regression_suite(
                 df_train_clean,
                 df_test,
                 preprocessor_base,
                 name_suffix="",
-                rf_params=rf_params,
-                xgb_params=xgb_params,
-                dnn_params=dnn_params,
+                rf_params=base_params["rf"],
+                xgb_params=base_params["xgb"],
+                dnn_params=base_params["dnn"],
                 random_state=resolved_random_state,
                 experiments=experiments,
                 trained_pipelines=trained_pipelines,
             )
+            for name in set(trained_pipelines.keys()) - before_keys:
+                pipeline_variant_ids[name] = None
 
-        print("\n   -> Treinando modelos COM features de Cluster")
-        for cluster_col in resolved_cluster_cols:
-            if cluster_col not in df_train_clean.columns:
+        specs = prepared.site_encoding_specs or {}
+        print("\n   -> Treinando modelos COM Codificações espectrais de estação")
+        for variant_id in resolved_variants:
+            spec = specs.get(variant_id)
+            if spec is None or any(col not in df_train_clean.columns for col in spec.feature_cols):
                 continue
 
-            print(f"      - Cluster: {cluster_col}")
-            preprocessor_cluster = get_preprocessor(
-                num_attributes=config.V2_MODEL_NUM_FEATURES,
-                cat_attributes=[cluster_col],
-            )
+            print(f"      - Variante: {variant_id} (modo={spec.encoding_mode})")
+            preprocessor_variant = get_variant_preprocessor(spec)
 
             if train_fn is not None:
+                model_name = f"Surrogate with PSA {variant_id}"
                 _train_variant_with_surrogate(
                     df_train_clean,
                     df_test,
-                    preprocessor_cluster,
-                    f"Surrogate with PSA {cluster_col}",
-                    cluster_col,
+                    preprocessor_variant,
+                    model_name,
+                    variant_id,
                     train_fn,
                     experiments,
                     trained_pipelines,
                 )
+                pipeline_variant_ids[model_name] = variant_id
+                pipeline_baseline_models[model_name] = "Base Surrogate"
                 continue
 
-            if config.USE_CLUSTER_SPECIFIC_TUNING:
-                rf_params_cluster = (
-                    _get_tuned_params(f"rf_{cluster_col}", resolved_results_dir)
-                    or rf_params
-                )
-                xgb_params_cluster = (
-                    _get_tuned_params(f"xgb_{cluster_col}", resolved_results_dir)
-                    or xgb_params
-                )
-                dnn_params_cluster = (
-                    _get_tuned_params(f"dnn_{cluster_col}", resolved_results_dir)
-                    or dnn_params
-                )
-            else:
-                rf_params_cluster = rf_params
-                xgb_params_cluster = xgb_params
-                dnn_params_cluster = dnn_params
-
+            var_params = _resolve_suite_tuned_params(
+                variant_id, resolved_results_dir, base_params
+            )
+            suffix = f" with PSA {variant_id}"
+            before_keys = set(trained_pipelines.keys())
             _train_regression_suite(
                 df_train_clean,
                 df_test,
-                preprocessor_cluster,
-                name_suffix=f" with PSA {cluster_col}",
-                rf_params=rf_params_cluster,
-                xgb_params=xgb_params_cluster,
-                dnn_params=dnn_params_cluster,
+                preprocessor_variant,
+                name_suffix=suffix,
+                rf_params=var_params["rf"],
+                xgb_params=var_params["xgb"],
+                dnn_params=var_params["dnn"],
                 random_state=resolved_random_state,
                 experiments=experiments,
                 trained_pipelines=trained_pipelines,
             )
+            for name in set(trained_pipelines.keys()) - before_keys:
+                pipeline_variant_ids[name] = variant_id
+                if name.endswith(suffix):
+                    pipeline_baseline_models[name] = name[: -len(suffix)]
 
-        print("\n3. Salvando Resultados e Pipelines vinculados...")
-        save_experiments_results(
-            experiments, str(resolved_results_dir / "experiments_results.csv")
+        print("\n3. Salvando Resultados, Decomposição de Resíduos, Bootstrap e Pipelines vinculados...")
+        extra_metrics, bootstrap_df = _compute_residual_and_bootstrap_tables(
+            df_test,
+            trained_pipelines,
+            pipeline_baseline_models,
+            random_state=resolved_random_state,
         )
+        resolved_results_dir.mkdir(parents=True, exist_ok=True)
+        save_experiments_results(
+            experiments,
+            str(resolved_results_dir / "experiments_results.csv"),
+            extra_metrics=extra_metrics,
+        )
+        bootstrap_path = resolved_results_dir / "paired_block_bootstrap.csv"
+        bootstrap_df.to_csv(bootstrap_path, index=False)
+        print(f"Comparativo de block bootstrap pareado salvo em: {bootstrap_path}")
         save_pipelines(
             trained_pipelines,
             str(resolved_pipelines_dir),
             experiment_context=experiment_context,
+            pipeline_variant_ids=pipeline_variant_ids,
         )
 
     print("\n--- Tabela Final de Resultados (Ordenada por Test RMSE) ---")

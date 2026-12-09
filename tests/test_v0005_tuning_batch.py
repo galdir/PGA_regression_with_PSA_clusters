@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 import config
+from psa_v2 import VARIANT_ID_TO_REP_MODE
 from test_v0005_training_tuning import (
     _assert_protocol_summary_stdout,
     _make_training_fixture,
@@ -88,11 +89,13 @@ def test_run_tuning_flow_cluster_all_executes_all_clusters_in_order_with_parity(
         ) -> _FakeStudy:
             by_name = _extract_preprocessor_cols(preprocessor)
             cat_cols = by_name.get("cat", [])
-            tag = cat_cols[0] if cat_cols else "none"
+            num_cols = by_name.get("num", [])
+            extra_num = [c for c in num_cols if c not in config.V2_MODEL_NUM_FEATURES]
+            tag = cat_cols[0] if cat_cols else (extra_num[0] if extra_num else "none")
             bucket.append(
                 {
                     "tag": tag,
-                    "num_cols": by_name.get("num", []),
+                    "num_cols": num_cols,
                     "cat_cols": cat_cols,
                     "train_ids": set(X_train["record_id"].astype(str)),
                     "groups_name": groups.name,
@@ -129,53 +132,59 @@ def test_run_tuning_flow_cluster_all_executes_all_clusters_in_order_with_parity(
     _assert_protocol_summary_stdout(batch_stdout)
     assert batch_stdout.count("known_stations_mw_stratified_v3") == 1
 
-    # 3. Execução exatamente nos 4 clusters na ordem de config.CLUSTER_COLUMNS, sem cenário base
-    expected_clusters = list(config.CLUSTER_COLUMNS)
-    assert len(expected_clusters) == 4
-    assert [item["cat_cols"] for item in batch_recorded] == [[col] for col in expected_clusters]
+    # 3. Execução exatamente nas 9 variantes na ordem canônica, sem cenário base
+    expected_variants = list(VARIANT_ID_TO_REP_MODE.keys())
+    assert len(expected_variants) == 9
     assert not (batch_dir / "tuning_results_dnn.json").exists()
 
     # 4. Contrato de retorno {"prepared", "runs"} na ordem exata
     assert set(out_batch.keys()) == {"prepared", "runs"}
-    assert list(out_batch["runs"].keys()) == expected_clusters
+    assert list(out_batch["runs"].keys()) == expected_variants
 
     # 5. Isolamento do pré-processador, defaults resolvidos e stdout ordenado
+    specs = out_batch["prepared"].site_encoding_specs
     last_pos = -1
-    for item, col in zip(batch_recorded, expected_clusters):
-        assert item["num_cols"] == list(config.V2_MODEL_NUM_FEATURES)
-        assert item["cat_cols"] == [col]
+    for item, vid in zip(batch_recorded, expected_variants):
+        spec = specs[vid]
+        if spec.is_categorical:
+            assert item["num_cols"] == list(config.V2_MODEL_NUM_FEATURES)
+            assert item["cat_cols"] == list(spec.feature_cols)
+        else:
+            assert item["num_cols"] == list(config.V2_MODEL_NUM_FEATURES) + list(spec.feature_cols)
+            assert item["cat_cols"] == []
         assert item["groups_name"] == "seismic_id"
         assert item["n_trials"] == 100  # padrão de dnn quando trials=None
         assert item["random_state"] == config.RANDOM_STATE  # padrão quando random_state=None
 
-        run_entry = out_batch["runs"][col]
-        expected_file = batch_dir / f"tuning_results_dnn_{col}.json"
+        run_entry = out_batch["runs"][vid]
+        expected_file = batch_dir / f"tuning_results_dnn_{vid}.json"
         assert run_entry["results_file"] == expected_file
         assert expected_file.is_file()
 
         payload = json.loads(expected_file.read_text(encoding="utf-8"))
         assert payload["objective_metric"] == "neg_log_rmse"
         assert payload["best_score_neg_log_rmse"] == -1.15
+        expected_tag = spec.feature_cols[0]
         assert payload["best_params"] == {
-            "cluster_seen": col,
+            "cluster_seen": expected_tag,
             "n_trials": 100,
             "seed": config.RANDOM_STATE,
         }
         assert run_entry["results"] == payload
 
-        col_pos = batch_stdout.find(col, last_pos + 1)
+        col_pos = batch_stdout.find(vid, last_pos + 1)
         file_pos = batch_stdout.find(str(expected_file), col_pos + 1)
         assert col_pos > last_pos
         assert file_pos > col_pos
         last_pos = file_pos
 
-    # 6. Paridade com execução unitária para um cluster específico
+    # 6. Paridade com execução unitária para uma variante específica
     unit_recorded: list[dict[str, Any]] = []
     unit_dir = tmp_path / "unit_results"
-    target_col = expected_clusters[1]
+    target_vid = expected_variants[1]
     out_unit = run_tuning.run_tuning_flow(
         model="dnn",
-        cluster=target_col,
+        cluster=target_vid,
         trials=None,
         pga_path=str(pga_path),
         psa_v2_dir=str(psa_dir),
@@ -188,9 +197,9 @@ def test_run_tuning_flow_cluster_all_executes_all_clusters_in_order_with_parity(
 
     assert len(unit_recorded) == 1
     assert unit_recorded[0] == batch_recorded[1]
-    assert out_unit["results"] == out_batch["runs"][target_col]["results"]
-    unit_payload = json.loads((unit_dir / f"tuning_results_dnn_{target_col}.json").read_text(encoding="utf-8"))
-    batch_payload = json.loads((batch_dir / f"tuning_results_dnn_{target_col}.json").read_text(encoding="utf-8"))
+    assert out_unit["results"] == out_batch["runs"][target_vid]["results"]
+    unit_payload = json.loads((unit_dir / f"tuning_results_dnn_{target_vid}.json").read_text(encoding="utf-8"))
+    batch_payload = json.loads((batch_dir / f"tuning_results_dnn_{target_vid}.json").read_text(encoding="utf-8"))
     assert unit_payload == batch_payload
 
 
@@ -202,8 +211,8 @@ def test_run_tuning_flow_cluster_all_saves_incrementally_and_overwrites(tmp_path
     results_dir = tmp_path / "inc_results"
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    clusters = list(config.CLUSTER_COLUMNS)
-    stale_file = results_dir / f"tuning_results_rf_{clusters[0]}.json"
+    variants = list(VARIANT_ID_TO_REP_MODE.keys())
+    stale_file = results_dir / f"tuning_results_rf_{variants[0]}.json"
     stale_file.write_text('{"stale": true}', encoding="utf-8")
 
     base_sentinel = results_dir / "tuning_results_rf.json"
@@ -221,16 +230,20 @@ def test_run_tuning_flow_cluster_all_saves_incrementally_and_overwrites(tmp_path
     ) -> _FakeStudy:
         k = len(snapshots_during_run)
         by_name = _extract_preprocessor_cols(preprocessor)
-        current_col = by_name["cat"][0]
+        current_vid = variants[k]
+        cat_cols = by_name.get("cat", [])
+        num_cols = by_name.get("num", [])
+        extra_num = [c for c in num_cols if c not in config.V2_MODEL_NUM_FEATURES]
+        current_col = cat_cols[0] if cat_cols else extra_num[0]
 
-        # Antes de concluir k: 0..k-1 já devem estar gravados com os novos dados; k+1..3 ainda não existem.
+        # Antes de concluir k: 0..k-1 já devem estar gravados com os novos dados; k+1..N-1 ainda não existem.
         already_written = [
-            (results_dir / f"tuning_results_rf_{clusters[j]}.json").is_file()
+            (results_dir / f"tuning_results_rf_{variants[j]}.json").is_file()
             for j in range(k)
         ]
         future_not_written = [
-            not (results_dir / f"tuning_results_rf_{clusters[j]}.json").exists()
-            for j in range(k + 1, len(clusters))
+            not (results_dir / f"tuning_results_rf_{variants[j]}.json").exists()
+            for j in range(k + 1, len(variants))
         ]
         stale_still_intact_on_first = (
             json.loads(stale_file.read_text(encoding="utf-8")) == {"stale": True}
@@ -241,6 +254,7 @@ def test_run_tuning_flow_cluster_all_saves_incrementally_and_overwrites(tmp_path
             {
                 "k": k,
                 "col": current_col,
+                "vid": current_vid,
                 "already_written": already_written,
                 "future_not_written": future_not_written,
                 "stale_check": stale_still_intact_on_first,
@@ -260,14 +274,14 @@ def test_run_tuning_flow_cluster_all_saves_incrementally_and_overwrites(tmp_path
         tuners={"rf": incremental_tuner},
     )
 
-    assert len(snapshots_during_run) == 4
+    assert len(snapshots_during_run) == 9
     for snap in snapshots_during_run:
         assert all(snap["already_written"])
         assert all(snap["future_not_written"])
         assert snap["stale_check"]
 
     overwritten = json.loads(stale_file.read_text(encoding="utf-8"))
-    assert overwritten["best_params"] == {"iter": 0, "col": clusters[0]}
+    assert overwritten["best_params"] == {"iter": 0, "col": variants[0]}
     assert json.loads(base_sentinel.read_text(encoding="utf-8")) == {"base_sentinel": True}
 
 
@@ -277,7 +291,7 @@ def test_run_tuning_flow_cluster_all_fail_fast_preserves_completed_files(tmp_pat
 
     pga_path, psa_dir, cfg = _make_training_fixture(tmp_path)
     results_dir = tmp_path / "fail_results"
-    clusters = list(config.CLUSTER_COLUMNS)
+    variants = list(VARIANT_ID_TO_REP_MODE.keys())
     called_cols: list[str] = []
 
     def failing_tuner(
@@ -308,11 +322,10 @@ def test_run_tuning_flow_cluster_all_fail_fast_preserves_completed_files(tmp_pat
             tuners={"xgb": failing_tuner},
         )
 
-    assert called_cols == clusters[:2]
-    assert (results_dir / f"tuning_results_xgb_{clusters[0]}.json").is_file()
-    assert not (results_dir / f"tuning_results_xgb_{clusters[1]}.json").exists()
-    assert not (results_dir / f"tuning_results_xgb_{clusters[2]}.json").exists()
-    assert not (results_dir / f"tuning_results_xgb_{clusters[3]}.json").exists()
+    assert called_cols == variants[:2]
+    assert (results_dir / f"tuning_results_xgb_{variants[0]}.json").is_file()
+    for vid in variants[1:]:
+        assert not (results_dir / f"tuning_results_xgb_{vid}.json").exists()
 
 
 def test_run_tuning_flow_cluster_all_raises_before_tuning_if_cluster_column_missing(

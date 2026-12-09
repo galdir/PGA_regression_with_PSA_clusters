@@ -80,7 +80,6 @@ def _make_training_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
             "spectral_coefs": 2,
             "spectral_means": 2,
             "spectral_horiz_means": 2,
-            "spectral_vert_means": 2,
         },
     }
     return pga_path, psa_dir, cfg
@@ -173,16 +172,14 @@ def test_training_seam1_uses_prepare_data_v2_gcmt_mw_seismic_id_and_shared_parti
     expected_train_events = set(expected_prepared.train_df["seismic_id"].astype(str))
     expected_test_events = set(expected_prepared.test_df["seismic_id"].astype(str))
 
+    from psa_v2 import VARIANT_ID_TO_REP_MODE
+
     base_calls = [c for c in observed_calls if c["cluster_col"] is None]
     cluster_calls = [c for c in observed_calls if c["cluster_col"] is not None]
     assert len(base_calls) >= 1
-    assert {c["cluster_col"] for c in cluster_calls} == {
-        "clusters_spectral_coefs",
-        "clusters_spectral_means",
-        "clusters_spectral_horiz_means",
-        "clusters_spectral_vert_means",
-    }
+    assert {c["cluster_col"] for c in cluster_calls} == set(VARIANT_ID_TO_REP_MODE.keys())
 
+    specs = expected_prepared.site_encoding_specs
     for call in observed_calls:
         assert "gcmt_mw" in call["num_cols"]
         assert "magnitude" not in call["num_cols"]
@@ -198,7 +195,13 @@ def test_training_seam1_uses_prepare_data_v2_gcmt_mw_seismic_id_and_shared_parti
         # gcmt_mw abrange os 4 estratos (1..4), ao contrário de magnitude < 6.0 -> apenas categoria 1
         assert set(call["mag_cats"]) == {1, 2, 3, 4}
         if call["cluster_col"] is not None:
-            assert call["cat_cols"] == [call["cluster_col"]]
+            spec = specs[call["cluster_col"]]
+            if spec.is_categorical:
+                assert call["cat_cols"] == list(spec.feature_cols)
+            else:
+                assert call["cat_cols"] == []
+                for col in spec.feature_cols:
+                    assert col in call["num_cols"]
         else:
             assert call["cat_cols"] == []
 

@@ -17,7 +17,9 @@ from sklearn.metrics import root_mean_squared_error
 import numpy as np
 import pandas as pd
 
+import config
 from evaluation import validate_positive_finite
+from psa_v2 import SiteEncodingSpec
 
 def get_preprocessor(num_attributes: list, cat_attributes: list = None) -> ColumnTransformer:
     """
@@ -38,6 +40,29 @@ def get_preprocessor(num_attributes: list, cat_attributes: list = None) -> Colum
         transformers.insert(0, ("cat", cat_pipeline, cat_attributes))
         
     return ColumnTransformer(transformers, remainder="drop")
+
+
+def get_variant_preprocessor(spec: SiteEncodingSpec | None) -> ColumnTransformer:
+    """Cria o ``ColumnTransformer`` adequado para uma variante de Codificação espectral de estação.
+
+    Variantes categóricas (``hard_kmeans``) mantêm ``V2_MODEL_NUM_FEATURES`` no
+    bloco numérico e direcionam ``feature_cols`` para ``cat_attributes``;
+    variantes contínuas (``kmeans_dist`` e ``wpca``) concatenam ``feature_cols``
+    em ``num_attributes`` com ``cat_attributes=None`` para habilitar interações
+    polinomiais de grau 2 entre atributos GMPE e de sítio.
+    """
+    num_features = list(config.V2_MODEL_NUM_FEATURES)
+    if spec is None:
+        return get_preprocessor(num_attributes=num_features)
+    if spec.is_categorical:
+        return get_preprocessor(
+            num_attributes=num_features,
+            cat_attributes=list(spec.feature_cols),
+        )
+    return get_preprocessor(
+        num_attributes=num_features + list(spec.feature_cols),
+        cat_attributes=None,
+    )
 
 def build_linear_regression(preprocessor: ColumnTransformer) -> Pipeline:
     """Constrói a pipeline para Regressão Linear."""
@@ -100,11 +125,11 @@ def build_elasticnet(preprocessor: ColumnTransformer, alpha: float = 0.1, l1_rat
 
 def build_random_forest(
     preprocessor: ColumnTransformer,
-    n_estimators: int,
-    max_depth: int,
-    min_samples_split: int,
-    min_samples_leaf: int,
-    max_features: float,
+    n_estimators: int = 300,
+    max_depth: int = 10,
+    min_samples_split: int = 4,
+    min_samples_leaf: int = 2,
+    max_features: float = 0.7,
     max_samples: float | None = None,
 ) -> Pipeline:
     """Constrói a pipeline para Random Forest em ``log(PGA)``."""
@@ -127,7 +152,7 @@ def build_random_forest(
         ))
     ])
 
-def build_xgboost(preprocessor: ColumnTransformer, n_estimators: int, 
+def build_xgboost(preprocessor: ColumnTransformer, n_estimators: int = 300, 
                   learning_rate: float = 0.05, max_depth: int = 6, 
                   subsample: float = 0.8, colsample_bytree: float = 0.8, 
                   min_child_weight: int = 1, gamma: float = 0.0, 
