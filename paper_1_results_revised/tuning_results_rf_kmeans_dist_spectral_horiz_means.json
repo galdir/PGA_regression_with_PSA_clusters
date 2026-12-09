@@ -1,0 +1,12 @@
+{
+    "objective_metric": "neg_log_rmse",
+    "best_score_neg_log_rmse": -0.7705522227565218,
+    "best_params": {
+        "n_estimators": 598,
+        "max_depth": 16,
+        "min_samples_split": 4,
+        "min_samples_leaf": 1,
+        "max_features": 0.38780691233105336,
+        "max_samples": 0.5217246288421177
+    }
+}

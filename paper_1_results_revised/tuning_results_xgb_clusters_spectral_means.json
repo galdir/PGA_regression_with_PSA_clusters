@@ -1,15 +1,15 @@
 {
     "objective_metric": "neg_log_rmse",
-    "best_score_neg_log_rmse": -0.706235995144875,
+    "best_score_neg_log_rmse": -0.7472509246035559,
     "best_params": {
-        "n_estimators": 425,
-        "learning_rate": 0.03031661721706286,
-        "max_depth": 2,
-        "subsample": 0.6785941808097943,
-        "colsample_bytree": 0.8430325159085017,
-        "min_child_weight": 12,
-        "gamma": 0.0005451939292784816,
-        "reg_alpha": 0.003209330265993422,
-        "reg_lambda": 0.9262896349619215
+        "n_estimators": 556,
+        "learning_rate": 0.19827422986256,
+        "max_depth": 1,
+        "subsample": 0.9356401976102432,
+        "colsample_bytree": 0.767354553269158,
+        "min_child_weight": 20,
+        "gamma": 0.2652804733819008,
+        "reg_alpha": 0.0013841494568879213,
+        "reg_lambda": 0.2796800475879566
     }
 }

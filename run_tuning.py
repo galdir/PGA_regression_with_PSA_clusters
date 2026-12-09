@@ -86,7 +86,7 @@ from data_preparation import format_preparation_summary, prepare_data
 from modeling import get_variant_preprocessor, tune_dnn, tune_random_forest, tune_xgboost
 from psa_v2 import SITE_ENCODING_MODES, VARIANT_ID_TO_REP_MODE, SiteEncodingSpec
 
-_DEFAULT_TRIALS = {"rf": 500, "xgb": 500, "dnn": 100}
+_DEFAULT_TRIALS = {"rf": 200, "xgb": 200, "dnn": 50}
 _VALID_ENCODINGS = ("none", *SITE_ENCODING_MODES, "all")
 
 
