@@ -113,6 +113,317 @@ def compute_regression_metrics(
     ]
 
 
+def _validate_aligned_id_vectors(
+    n_records: int,
+    *,
+    caller: str,
+    **id_vectors,
+) -> dict[str, np.ndarray]:
+    """Valida que vetores de identificadores têm comprimento ``n_records`` e sem nulos."""
+    validated: dict[str, np.ndarray] = {}
+    for name, values in id_vectors.items():
+        arr = np.asarray(values).ravel()
+        if len(arr) != n_records:
+            raise ValueError(
+                f"Todos os vetores de entrada devem ter o mesmo comprimento em {caller}."
+            )
+        if pd.isna(arr).any():
+            raise ValueError(
+                f"{name} não pode conter valores ausentes (NaN/None)."
+            )
+        validated[name] = arr
+    return validated
+
+
+def compute_residual_decomposition(
+    y_true,
+    y_pred,
+    seismic_ids,
+    station_keys,
+) -> dict[str, float | int]:
+    """Calcula a decomposição sequencial empírica de resíduos em ``ln(PGA)``.
+
+    Estima sequencialmente os componentes de variabilidade sísmica sobre
+    ``r_es = ln(y_true) - ln(y_pred)``: viés médio ``mu``, erro quadrático médio
+    total ``sigma_total``, desvio entre eventos ``tau`` (média de ``r_es - mu``
+    por ``seismic_id``), desvio entre estações ``phi_s2s`` (média por
+    ``station_key`` de ``delta_W_es``) e desvio intra-sítio ``phi_ss``. Em
+    amostras desbalanceadas, trata-se do estimador sequencial empírico
+    determinístico, no qual ``sigma_total**2`` não iguala exatamente
+    ``tau**2 + phi_s2s**2 + phi_ss**2``.
+
+    Parâmetros
+    ----------
+    y_true : array-like
+        Valores observados de PGA reportada (finitos e ``> 0``).
+    y_pred : array-like
+        Valores previstos de PGA em escala linear (finitos e ``> 0``).
+    seismic_ids : array-like
+        Identificadores sísmicos (``seismic_id``) correspondentes a cada registro.
+    station_keys : array-like
+        Chaves da estação (``station_key``) correspondentes a cada registro.
+
+    Retorno
+    -------
+    dict[str, float | int]
+        Dicionário com chaves ``sigma_total``, ``bias_mean``, ``tau``,
+        ``phi_s2s``, ``phi_ss``, ``n_records``, ``n_events`` e ``n_stations``.
+        Casos degenerados (``n_events == 1``, ``n_stations == 1`` ou
+        ``n_records <= 1``) retornam ``0.0`` no componente correspondente.
+
+    Exceções
+    --------
+    ValueError
+        Levantada quando ``y_true``/``y_pred`` contêm valores não finitos ou
+        ``<= 0``, quando há identificadores nulos ou comprimentos divergentes.
+    """
+    y_true_arr = validate_positive_finite(y_true, name="y_true")
+    y_pred_arr = validate_positive_finite(y_pred, name="y_pred")
+    n_records = len(y_true_arr)
+    if len(y_pred_arr) != n_records:
+        raise ValueError(
+            "Todos os vetores de entrada devem ter o mesmo comprimento em "
+            "compute_residual_decomposition."
+        )
+    validated_ids = _validate_aligned_id_vectors(
+        n_records,
+        caller="compute_residual_decomposition",
+        seismic_ids=seismic_ids,
+        station_keys=station_keys,
+    )
+    seismic_ids_arr = validated_ids["seismic_ids"]
+    station_keys_arr = validated_ids["station_keys"]
+
+    residuals = np.log(y_true_arr) - np.log(y_pred_arr)
+    bias_mean = float(np.mean(residuals))
+    sigma_total = float(np.sqrt(np.mean(residuals**2)))
+    centered = residuals - bias_mean
+
+    df_res = pd.DataFrame(
+        {
+            "seismic_id": seismic_ids_arr,
+            "station_key": station_keys_arr,
+            "centered": centered,
+        }
+    )
+    event_means = df_res.groupby("seismic_id", sort=True)["centered"].mean()
+    n_events = int(len(event_means))
+    tau = (
+        float(np.std(event_means.to_numpy(dtype=float), ddof=1))
+        if n_events > 1
+        else 0.0
+    )
+
+    delta_w = df_res["centered"] - df_res["seismic_id"].map(event_means)
+    station_means = delta_w.groupby(df_res["station_key"], sort=True).mean()
+    n_stations = int(len(station_means))
+    phi_s2s = (
+        float(np.std(station_means.to_numpy(dtype=float), ddof=1))
+        if n_stations > 1
+        else 0.0
+    )
+
+    delta_ws = delta_w - df_res["station_key"].map(station_means)
+    phi_ss = (
+        float(np.std(delta_ws.to_numpy(dtype=float), ddof=1))
+        if n_records > 1
+        else 0.0
+    )
+
+    return {
+        "sigma_total": sigma_total,
+        "bias_mean": bias_mean,
+        "tau": tau,
+        "phi_s2s": phi_s2s,
+        "phi_ss": phi_ss,
+        "n_records": int(n_records),
+        "n_events": n_events,
+        "n_stations": n_stations,
+    }
+
+
+def _summarize_bootstrap_deltas(
+    deltas: np.ndarray,
+    lower_pct: float,
+    upper_pct: float,
+    n_bootstrap: int,
+) -> tuple[float, float, float]:
+    """Calcula intervalo de confiança percentílico e p-valor unilateral com correção de continuidade."""
+    ci_lower, ci_upper = np.percentile(deltas, [lower_pct, upper_pct])
+    p_value = float((1 + np.sum(deltas >= 0.0)) / (n_bootstrap + 1))
+    return float(ci_lower), float(ci_upper), p_value
+
+
+def compute_paired_block_bootstrap(
+    y_true,
+    y_pred_model,
+    y_pred_baseline,
+    seismic_ids,
+    *,
+    n_bootstrap: int = 2000,
+    confidence: float = 0.95,
+    random_state: int = 42,
+) -> dict[str, float | int]:
+    """Calcula *block bootstrap* pareado por ``seismic_id`` para Δlog-RMSE e Δlin-RMSE.
+
+    Ordena deterministicamente os ``seismic_id`` únicos e reamostra blocos
+    completos de eventos com reposição via ``PCG64(random_state)``, avaliando
+    o modelo e o baseline sobre exatamente os mesmos blocos sorteados.
+
+    Parâmetros
+    ----------
+    y_true : array-like
+        Valores observados de PGA reportada (finitos e ``> 0``).
+    y_pred_model : array-like
+        Predições do modelo avaliado em escala linear (finitas e ``> 0``).
+    y_pred_baseline : array-like
+        Predições do modelo baseline em escala linear (finitas e ``> 0``).
+    seismic_ids : array-like
+        Identificadores sísmicos (``seismic_id``) usados como blocos de reamostragem.
+    n_bootstrap : int, opcional
+        Número de reamostras bootstrap (``>= 1``). Padrão: ``2000``.
+    confidence : float, opcional
+        Nível de confiança bilateral no intervalo ``(0, 1)``. Padrão: ``0.95``.
+    random_state : int, opcional
+        Semente determinística para ``numpy.random.PCG64``. Padrão: ``42``.
+
+    Retorno
+    -------
+    dict[str, float | int]
+        Dicionário com ``delta_log_rmse``, ``log_rmse_ci_lower``,
+        ``log_rmse_ci_upper``, ``log_rmse_p_value``, ``delta_lin_rmse``,
+        ``lin_rmse_ci_lower``, ``lin_rmse_ci_upper``, ``lin_rmse_p_value``,
+        ``n_bootstrap``, ``n_events`` e ``confidence``.
+        O p-valor unilateral com correção de continuidade é calculado como
+        ``(1 + sum(Delta_b >= 0)) / (n_bootstrap + 1)``.
+
+    Exceções
+    --------
+    ValueError
+        Levantada quando ``n_bootstrap < 1``, ``confidence`` está fora de
+        ``(0, 1)``, há valores não finitos/``<= 0``, identificadores nulos ou
+        comprimentos divergentes.
+    """
+    if isinstance(n_bootstrap, bool) or not isinstance(n_bootstrap, (int, np.integer)) or int(n_bootstrap) < 1:
+        raise ValueError(f"n_bootstrap deve ser um inteiro >= 1, recebido: {n_bootstrap!r}.")
+    n_bootstrap = int(n_bootstrap)
+
+    confidence = float(confidence)
+    if not np.isfinite(confidence) or not (0.0 < confidence < 1.0):
+        raise ValueError(f"confidence deve estar estritamente entre 0 e 1, recebido: {confidence!r}.")
+
+    y_true_arr = validate_positive_finite(y_true, name="y_true")
+    y_model_arr = validate_positive_finite(y_pred_model, name="y_pred_model")
+    y_base_arr = validate_positive_finite(y_pred_baseline, name="y_pred_baseline")
+
+    n_records = len(y_true_arr)
+    if len(y_model_arr) != n_records or len(y_base_arr) != n_records:
+        raise ValueError(
+            "Todos os vetores de entrada devem ter o mesmo comprimento em "
+            "compute_paired_block_bootstrap."
+        )
+    seismic_ids_arr = _validate_aligned_id_vectors(
+        n_records,
+        caller="compute_paired_block_bootstrap",
+        seismic_ids=seismic_ids,
+    )["seismic_ids"]
+
+    log_y_true = np.log(y_true_arr)
+    squared_error_log_model = (log_y_true - np.log(y_model_arr)) ** 2
+    squared_error_log_base = (log_y_true - np.log(y_base_arr)) ** 2
+    squared_error_lin_model = (y_true_arr - y_model_arr) ** 2
+    squared_error_lin_base = (y_true_arr - y_base_arr) ** 2
+
+    delta_log_rmse = float(
+        np.sqrt(np.mean(squared_error_log_model)) - np.sqrt(np.mean(squared_error_log_base))
+    )
+    delta_lin_rmse = float(
+        np.sqrt(np.mean(squared_error_lin_model)) - np.sqrt(np.mean(squared_error_lin_base))
+    )
+
+    unique_events = sorted(set(seismic_ids_arr.tolist()))
+    n_events = len(unique_events)
+    event_to_index = {event_id: idx for idx, event_id in enumerate(unique_events)}
+    event_indices = np.fromiter(
+        (event_to_index[event_id] for event_id in seismic_ids_arr.tolist()),
+        dtype=np.int64,
+        count=n_records,
+    )
+
+    event_counts = np.bincount(event_indices, minlength=n_events).astype(np.float64)
+    event_sum_log_model = np.bincount(event_indices, weights=squared_error_log_model, minlength=n_events)
+    event_sum_log_base = np.bincount(event_indices, weights=squared_error_log_base, minlength=n_events)
+    event_sum_lin_model = np.bincount(event_indices, weights=squared_error_lin_model, minlength=n_events)
+    event_sum_lin_base = np.bincount(event_indices, weights=squared_error_lin_base, minlength=n_events)
+
+    rng = np.random.Generator(np.random.PCG64(random_state))
+    delta_log_boot = np.empty(n_bootstrap, dtype=np.float64)
+    delta_lin_boot = np.empty(n_bootstrap, dtype=np.float64)
+
+    for iteration in range(n_bootstrap):
+        sampled = rng.integers(0, n_events, size=n_events)
+        total_records = event_counts[sampled].sum()
+        delta_log_boot[iteration] = (
+            np.sqrt(event_sum_log_model[sampled].sum() / total_records)
+            - np.sqrt(event_sum_log_base[sampled].sum() / total_records)
+        )
+        delta_lin_boot[iteration] = (
+            np.sqrt(event_sum_lin_model[sampled].sum() / total_records)
+            - np.sqrt(event_sum_lin_base[sampled].sum() / total_records)
+        )
+
+    alpha = 1.0 - confidence
+    lower_pct = 100.0 * (alpha / 2.0)
+    upper_pct = 100.0 * (1.0 - alpha / 2.0)
+    log_ci_lower, log_ci_upper, log_p_value = _summarize_bootstrap_deltas(
+        delta_log_boot, lower_pct, upper_pct, n_bootstrap
+    )
+    lin_ci_lower, lin_ci_upper, lin_p_value = _summarize_bootstrap_deltas(
+        delta_lin_boot, lower_pct, upper_pct, n_bootstrap
+    )
+
+    return {
+        "delta_log_rmse": delta_log_rmse,
+        "log_rmse_ci_lower": log_ci_lower,
+        "log_rmse_ci_upper": log_ci_upper,
+        "log_rmse_p_value": log_p_value,
+        "delta_lin_rmse": delta_lin_rmse,
+        "lin_rmse_ci_lower": lin_ci_lower,
+        "lin_rmse_ci_upper": lin_ci_upper,
+        "lin_rmse_p_value": lin_p_value,
+        "n_bootstrap": n_bootstrap,
+        "n_events": int(n_events),
+        "confidence": confidence,
+    }
+
+
+def predict_linear_pga(model_name: str, pipeline, df: pd.DataFrame) -> np.ndarray:
+    """Retorna predições de PGA em escala linear para pipelines TTR e DNN.
+
+    Pipelines com ``TransformedTargetRegressor`` já retornam PGA em escala
+    linear diretamente; modelos cujo nome inicia com ``"Deep Neural Network"``
+    predizem em ``ln(PGA)`` e têm ``np.exp`` aplicado.
+
+    Parâmetros
+    ----------
+    model_name : str
+        Nome do modelo/pipeline avaliado (usado para identificar ``Deep Neural Network*``).
+    pipeline : sklearn.pipeline.Pipeline
+        Pipeline treinado com método ``predict(df)``.
+    df : pandas.DataFrame
+        Conjunto de dados de entrada para predição.
+
+    Retorno
+    -------
+    np.ndarray
+        Vetor 1D ``float64`` com as predições de PGA em escala linear.
+    """
+    preds = np.asarray(pipeline.predict(df), dtype=float).ravel()
+    if model_name.startswith("Deep Neural Network"):
+        return np.exp(preds)
+    return preds
+
+
 def print_test_metrics(metrics: list[float]) -> None:
     """Imprime as métricas de teste em escala linear e ``log(PGA)``."""
     test_rmse, r2, _, _, test_log_rmse, log_r2 = metrics
@@ -275,11 +586,21 @@ def load_pipelines(
     return trained_pipelines
 
 
-def save_experiments_results(experiments_dict: dict, filename: str):
-    """Salva os resultados dos experimentos em CSV (6 métricas por modelo: linear e log(PGA)).
+EXTRA_RESIDUAL_COLUMNS = ("sigma_total", "tau", "phi_s2s", "phi_ss")
+
+
+def save_experiments_results(
+    experiments_dict: dict,
+    filename: str,
+    *,
+    extra_metrics: dict[str, dict[str, float]] | None = None,
+):
+    """Salva os resultados dos experimentos em CSV (6 métricas clássicas e opcionais de resíduos).
 
     Espera que cada entrada de ``experiments_dict`` contenha 6 valores na ordem:
     ``test_rmse, r2, conf_interval_lower, conf_interval_upper, test_log_rmse, log_r2``.
+    Quando ``extra_metrics`` é informado (mapeando ``model_name -> dict``),
+    anexa as colunas ``sigma_total``, ``tau``, ``phi_s2s`` e ``phi_ss``.
     """
     df = pd.DataFrame.from_dict(
         experiments_dict,
@@ -293,10 +614,18 @@ def save_experiments_results(experiments_dict: dict, filename: str):
             'log_r2',
         ],
     )
-    
-    # Criar diretório se não existir
-    os.makedirs(os.path.dirname(filename), exist_ok=True)
-    
+
+    if extra_metrics is not None:
+        for col in EXTRA_RESIDUAL_COLUMNS:
+            df[col] = [
+                extra_metrics.get(model_name, {}).get(col, np.nan)
+                for model_name in df.index
+            ]
+
+    parent_dir = os.path.dirname(filename)
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+
     df.to_csv(filename, index_label='model_name')
     print(f"Resultados dos experimentos salvos em: {filename}")
 

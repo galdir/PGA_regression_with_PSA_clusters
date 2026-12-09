@@ -85,6 +85,7 @@ from evaluation import (
     compute_regression_metrics,
     load_pipelines,
     model_experiment,
+    predict_linear_pga,
     print_test_metrics,
     save_experiments_results,
     save_pipelines,
@@ -419,9 +420,7 @@ def run_training_pipeline(
             require_binding=True,
         )
         for model_name, pipeline in trained_pipelines.items():
-            preds = pipeline.predict(df_test)
-            if model_name.startswith("Deep Neural Network"):
-                preds = np.exp(preds)
+            preds = predict_linear_pga(model_name, pipeline, df_test)
             metrics = _evaluate_predictions(df_test, preds)
             print(f"Avaliando pipeline carregado: {model_name}")
             print_test_metrics(metrics)
