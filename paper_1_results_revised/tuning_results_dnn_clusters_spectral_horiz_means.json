@@ -1,17 +1,17 @@
 {
     "objective_metric": "neg_log_rmse",
-    "best_score_neg_log_rmse": -0.6573870406212989,
+    "best_score_neg_log_rmse": -0.6728303414115404,
     "best_params": {
         "n_hidden_layers": 1,
-        "n_neurons": 137,
+        "n_neurons": 56,
         "funnel": true,
-        "learning_rate": 0.0008022398944656813,
+        "learning_rate": 0.011868739144203624,
         "optimizer": "nesterov",
-        "activation": "swish",
-        "dropout_rate": 0.30000000000000004,
-        "weight_decay": 0.003404603881223553,
+        "activation": "relu",
+        "dropout_rate": 0.1,
+        "weight_decay": 0.039941158893965184,
         "use_batch_norm": false,
-        "batch_size": 64,
-        "epochs": 112
+        "batch_size": 16,
+        "epochs": 141
     }
 }
