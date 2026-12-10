@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 import math
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 import pandas as pd
@@ -717,11 +717,43 @@ def _validate_invariants(
     return checks
 
 
+def _apply_no_good_cuts(
+    state: _MilpState,
+    topology: _EventTopology,
+    excluded_test_event_sets: Sequence[frozenset[str]],
+) -> None:
+    """Adiciona cortes de exclusão (*no-good cuts*) ao MILP para impedir repetição de partições.
+
+    Para cada conjunto ``S``, ``sum_{e in S} x_e - sum_{e not in S} x_e <= |S| - 1``
+    é violada apenas quando ``x_e == 1`` para todo ``e in S`` e ``x_e == 0`` fora de ``S``.
+    """
+    n_events = len(topology.event_ids)
+    n_vars = len(state.integrality)
+    event_to_idx = {ev: idx for idx, ev in enumerate(topology.event_ids)}
+
+    for raw_set in excluded_test_event_sets:
+        excl_set = frozenset(str(ev).strip() for ev in raw_set)
+        unknown = sorted(ev for ev in excl_set if ev not in event_to_idx)
+        if unknown:
+            raise ValueError(
+                "Conjunto de exclusão contém Evento(s) ausente(s) da população elegível: "
+                f"{unknown}."
+            )
+        row = np.zeros(n_vars, dtype=float)
+        row[:n_events] = -1.0
+        for ev in excl_set:
+            row[event_to_idx[ev]] = 1.0
+        state.rows.append(row)
+        state.lbs.append(-np.inf)
+        state.ubs.append(float(len(excl_set) - 1))
+
+
 def split_events_known_stations(
     eligible_df: pd.DataFrame,
     *,
     target_test_ratio: float = 0.2,
     random_state: int = 42,
+    excluded_test_event_sets: Sequence[frozenset[str]] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
     """Divide Eventos indivisíveis entre treino e teste com estratificação por Mw GCMT.
 
@@ -746,6 +778,9 @@ def split_events_known_stations(
     random_state:
         Semente inteira não negativa usada com ``numpy.random.PCG64`` para
         ordenar os Eventos no desempate determinístico (padrão: ``42``).
+    excluded_test_event_sets:
+        Sequência opcional de ``frozenset[str]`` com conjuntos de ``seismic_id``
+        de teste a excluir via *no-good cuts* lineares no MILP.
 
     Retorno
     -------
@@ -756,11 +791,14 @@ def split_events_known_stations(
     --------
     ValueError
         Quando a entrada, identificadores, magnitudes ou parâmetros são inválidos,
-        quando algum estrato está vazio ou possui apenas 1 Evento, ou quando não
+        quando algum estrato está vazio ou possui apenas 1 Evento, quando algum
+        conjunto de exclusão referencia Evento inexistente, ou quando não
         existe solução viável satisfazendo estratos e cobertura de estações.
     RuntimeError
         Quando o solver MILP está indisponível, excede a escala segura, falha
-        operacionalmente ou não certifica o ótimo global pela granularidade.
+        operacionalmente, não certifica o ótimo global pela granularidade, ou
+        quando não existem partições viáveis distintas após aplicar os
+        ``excluded_test_event_sets``.
     """
     resolved_mag_col = config.ANALYSIS_MAGNITUDE_COLUMN
     target_ratio = _validate_split_inputs(
@@ -776,6 +814,10 @@ def split_events_known_stations(
     state, stages = _build_milp_components(topology, target_ratio)
     n_events = len(topology.event_ids)
     n_vars = len(state.integrality)
+
+    excluded_sets = list(excluded_test_event_sets or [])
+    if excluded_sets:
+        _apply_no_good_cuts(state, topology, excluded_sets)
 
     certified_optima: list[Fraction] = []
     optimization_evidence: list[dict[str, Any]] = []
@@ -796,6 +838,12 @@ def split_events_known_stations(
             prior_optima=certified_optima,
         )
         if solved is None:
+            if excluded_sets:
+                raise RuntimeError(
+                    "Não existem partições viáveis distintas suficientes sob as "
+                    "restrições duras do protocolo MILP após excluir "
+                    f"{len(excluded_sets)} partição(ões) anterior(es)."
+                )
             raise ValueError(
                 "Split inviável: nenhuma combinação de Eventos satisfaz "
                 "simultaneamente a cobertura de estações conhecidas no treino, "

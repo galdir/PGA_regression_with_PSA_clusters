@@ -1633,8 +1633,10 @@ def prepare_v2_population(
         estrito; padrão herdado de ``config.USE_LOF_OUTLIER_REMOVAL = False``,
         ADR 0007),
         ``'lof_n_neighbors'`` (padrão ``200``), ``'run_clusters'``,
-        ``'representations'``, ``'k_values'`` e ``'period_range'`` (padrão
-        ``(0.1, 2.0)``).
+        ``'representations'``, ``'k_values'``, ``'period_range'`` (padrão
+        ``(0.1, 2.0)``) e ``'excluded_test_event_sets'`` (sequência opcional de
+        ``frozenset[str]`` com conjuntos de ``seismic_id`` de teste excluídos
+        via *no-good cuts* no MILP).
         A chave legada ``'test_event_count'`` não é aceita neste protocolo e
         produz ``ValueError`` mesmo quando ``run_split=False`` ou seu valor
         é ``None``.
@@ -1730,10 +1732,12 @@ def prepare_v2_population(
 
     if run_split:
         target_test_ratio = cfg.get("target_test_ratio", config.V2_TARGET_TEST_RATIO)
+        excluded_test_event_sets = cfg.get("excluded_test_event_sets")
         train_pre_lof_df, test_df, split_info = split_events_known_stations(
             eligible_df,
             target_test_ratio=target_test_ratio,
             random_state=resolved_random_state,
+            excluded_test_event_sets=excluded_test_event_sets,
         )
         if use_lof and len(train_pre_lof_df) > 1:
             # Limita n_neighbors ao máximo disponível em amostras sintéticas pequenas;
