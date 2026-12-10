@@ -153,7 +153,7 @@ def test_run_tuning_flow_cluster_all_executes_all_clusters_in_order_with_parity(
             assert item["num_cols"] == list(config.V2_MODEL_NUM_FEATURES) + list(spec.feature_cols)
             assert item["cat_cols"] == []
         assert item["groups_name"] == "seismic_id"
-        assert item["n_trials"] == 100  # padrão de dnn quando trials=None
+        assert item["n_trials"] == 50  # padrão de dnn quando trials=None
         assert item["random_state"] == config.RANDOM_STATE  # padrão quando random_state=None
 
         run_entry = out_batch["runs"][vid]
@@ -167,7 +167,7 @@ def test_run_tuning_flow_cluster_all_executes_all_clusters_in_order_with_parity(
         expected_tag = spec.feature_cols[0]
         assert payload["best_params"] == {
             "cluster_seen": expected_tag,
-            "n_trials": 100,
+            "n_trials": 50,
             "seed": config.RANDOM_STATE,
         }
         assert run_entry["results"] == payload

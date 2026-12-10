@@ -34,21 +34,24 @@ Os perfis espectrais são construídos exclusivamente a partir dos `record_id` e
    * Utiliza apenas os pontos publicados na faixa nominal inclusiva de `0.1` a `2.0` s (380 pontos em `v0005`, sem interpolação).
    * Exige exatamente uma Série de cada papel `V`, `H1` e `H2` por Registro (preservando horizontais oblíquas, sem assumir `EW`/`NS`).
    * Em cada estação e período, somente Registros com `V`, `H1` e `H2` simultaneamente válidos por `psa_invalid_periods.csv` e finitos contribuem com pesos iguais; as contagens de suporte são preservadas. Ausência de suporte em qualquer ponto solicitado gera erro explícito (sem preenchimento).
-2. **Representações**:
+2. **Representações (3 perfis ativos)**:
    * `spectral_coefs`: Razão espectral logarítmica H/V por registro ($\ln(\sqrt{H_1 H_2} / V)$, sem epsilon), agregada pela média simples por estação e período.
    * `spectral_means`: Resíduos espectrais de sítio ($\delta S2S$) via OLS por período com intercepto sobre `V2_MODEL_NUM_FEATURES` aplicada a $\frac{1}{3}(\ln V + \ln H_1 + \ln H_2)$, agregados pela média simples por estação e período.
    * `spectral_horiz_means`: Resíduos espectrais de sítio ($\delta S2S$) via OLS por período com intercepto sobre `V2_MODEL_NUM_FEATURES` aplicada a $\frac{1}{2}(\ln H_1 + \ln H_2)$, agregados pela média simples por estação e período.
-   * `spectral_vert_means`: Resíduos espectrais de sítio ($\delta S2S$) via OLS por período com intercepto sobre `V2_MODEL_NUM_FEATURES` aplicada a $\ln V$, agregados pela média simples por estação e período.
-3. **Clusterização (KMeans) e Mapa Único**:
-   * Pondera os perfis em $\sqrt{\Delta \ln T}$ (sem `MinMaxScaler` nem reescalonamento individual por estação) e ajusta `KMeans` (`n_init=50`, semente explícita `config.RANDOM_STATE`) **somente sobre os perfis de treino**, preservando `config.OPTIMAL_K_VALUES`:
+   *(Nota: `spectral_vert_means` foi removido no contrato `v6` por ausência de respaldo teórico isolado.)*
+3. **Codificações espectrais de estação (`hard_kmeans`, `kmeans_dist`, `wpca`)**:
+   * Pondera os perfis em $\sqrt{\Delta \ln T}$ (sem `MinMaxScaler` nem reescalonamento individual por estação) **somente sobre os perfis de treino pré-LOF**, preservando `config.OPTIMAL_K_VALUES`:
      * `spectral_coefs`: K = 4
      * `spectral_means`: K = 4
-     * `spectral_horiz_means`: K = 4
-     * `spectral_vert_means`: K = 4
-   * Produz um único mapa `station_key -> cluster_id` por representação, aplicado a `train_df` e `test_df`. Estação sem rótulo no mapa de treino gera erro explícito (sem consultar PSA de teste).
+     * `spectral_horiz_means`: K = 3
+   * `hard_kmeans` (`clusters_<rep>`): rótulo discreto ajustado via `KMeans` (`n_init=50`, semente explícita `config.RANDOM_STATE`).
+   * `kmeans_dist` (`kmeans_dist_<rep>`): vetor contínuo das $K$ distâncias euclidianas aos centróides do mesmo `KMeans`.
+   * `wpca` (`wpca_<rep>`): vetor contínuo dos $K$ primeiros componentes principais (`PCA(n_components=K, svd_solver="full")`) com convenção determinística de sinal (`"max_abs_loading_positive"`).
+   * Produz mapas únicos `station_key -> codificação` por variante, aplicados a `train_df` e `test_df`. Estação desconhecida gera erro explícito (`ValueError`, sem consultar PSA de teste).
 
 ## 4. Persistência, Avaliação e Limites Metodológicos
 * `ExperimentContext` (`experiment_context.json` sob esquema `psa_v2_experiment_context_v6`, `support_counts.csv`, `profile_<rep>.csv` para os três perfis ativos) registra hashes dos 7 insumos, `model_num_features`, `outlier_features`, `site_encoding_policy`, bloco `site_encodings` (`site_encoding_specs`, mapas de `hard_kmeans`, `kmeans_dist` e `wpca`, e `wpca_explained_variance`), configuração (incluindo `use_lof`), grade, IDs do split, `magnitude_envelope`, `invariants` (`test_mw_within_train_envelope`), política de histórico (`lof_applied_to`: `"none"` ou `"train_regression_only"`), metadados por representação (`profile_method`) e mapas vinculados.
 * Os pipelines são salvos localmente (`.joblib` / `.keras`) com vínculo `.meta.json` sob esquema `psa_v2_model_binding_v6` (`save_pipelines` / `load_pipelines`, incluindo `model_num_features`, `site_encoding_policy`, `variant_id`, `variant_binding`, `magnitude_envelope_policy` e `train_pre_lof_mw_range`), rejeitando artefatos legados ou de protocolos/esquemas anteriores (`v1`–`v5`, como os resultados históricos em `./paper_1_results_revised/`).
-* **Limites metodológicos**: O split externo avalia novos Eventos em estações conhecidas dentro da faixa de `gcmt_mw` coberta pelo treino pré-LOF (**escopo de interpolação em magnitude**: não avalia extrapolação fora dessa faixa) por meio de uma **única partição** estratificada (não demonstra generalização para estações nunca observadas nem estabilidade entre splits); a validação interna por fold de tuning e o pré-processamento interno da DNN permanecem separados desta etapa. Consulte o guia canônico em `data_preparation.py`.
+* **Avaliação científica e validação multi-split**: `evaluation.compute_residual_decomposition` calcula $\sigma_{\text{total}}$, $\mu$, $\tau$, $\phi_{S2S}$ e $\phi_{SS}$ em $\ln(\text{PGA})$; `evaluation.compute_paired_block_bootstrap` compara cada variante contra seu baseline com reamostragem por `seismic_id`; `run_multisplit.py` executa 5 partições MILP distintas com cortes de exclusão (*no-good cuts*), recalculando perfis e codificações estritamente no treino pré-LOF de cada split.
+* **Limites metodológicos**: O split externo avalia novos Eventos em estações conhecidas dentro da faixa de `gcmt_mw` coberta pelo treino pré-LOF (**escopo de interpolação em magnitude**: não avalia extrapolação fora dessa faixa) e não demonstra generalização para estações nunca observadas; a validação interna por fold de tuning e o pré-processamento interno da DNN permanecem separados desta etapa. Consulte o guia canônico em `data_preparation.py`.
 * **Reprodutibilidade**: Seeds fixadas globalmente (`config.RANDOM_STATE = 42`) e verificadas por `python test_determinism.py`.

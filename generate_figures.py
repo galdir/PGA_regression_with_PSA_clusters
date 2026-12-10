@@ -1,16 +1,17 @@
-"""Geração de figuras exploratórias, espectrais, de clusterização e regressão (v0005).
+"""Geração de figuras exploratórias, espectrais, de clusterização e regressão (v6).
 
 Objetivo
 --------
-Gerar as 14 figuras de análise do projeto consumindo exclusivamente a preparação
-compartilhada ``data_preparation.prepare_data(use_v2=True, cluster_col="all")``
-e os vínculos explícitos do contrato PSA v2 (``publicacoes_psa/v0005`` por padrão),
-seguindo o protocolo estratificado por ``gcmt_mw`` em estações conhecidas
+Gerar as figuras de análise do projeto (Figuras 1–9 e 11–16, sem ``fig_10``)
+consumindo exclusivamente a preparação compartilhada
+``data_preparation.prepare_data(use_v2=True, cluster_col="all")`` e os vínculos
+explícitos do contrato PSA v2 (``publicacoes_psa/v0005`` por padrão), seguindo o
+protocolo estratificado por ``gcmt_mw`` em estações conhecidas
 (``known_stations_mw_stratified_v3``, com ``seismic_id`` como identidade de
 Evento/grupo, cobertura dos extremos globais de ``gcmt_mw`` no treino pré-LOF
 em escopo de interpolação em magnitude; consulte o guia canônico em
 ``data_preparation.py``), sem depender do contrato PSA legado nem recalcular
-clusters com PSA de teste.
+perfis ou codificações com PSA de teste.
 
 Pré-requisitos e entradas
 -------------------------
@@ -21,7 +22,9 @@ Pré-requisitos e entradas
 - Pipelines treinados vinculados ao ``ExperimentContext``
   (``psa_v2_experiment_context_v6`` e ``psa_v2_model_binding_v6`` via
   ``.meta.json``) em ``config.TRAINED_PIPELINES_DIR`` para as figuras de
-  regressão e simulação (Figuras 11, 12 e 14).
+  regressão, simulação e comparação de codificações (Figuras 11, 12, 14, 15 e
+  16), utilizando ``predict_linear_pga`` para normalizar a escala entre
+  ``TransformedTargetRegressor`` e ``Deep Neural Network*``.
 - **Magnitude e coordenadas**: usa ``gcmt_mw`` como magnitude da análise (com
   rótulos indicando ``Mw GCMT``) e distingue coordenadas epicentrais do catálogo
   (``latitude``, ``longitude``) das coordenadas da estação
@@ -79,13 +82,19 @@ from data_preparation import (
     format_preparation_summary,
     prepare_data,
 )
-from evaluation import load_pipelines
+from evaluation import (
+    compute_residual_decomposition,
+    load_pipelines,
+    predict_linear_pga,
+)
 from main import set_global_seeds
 from psa_v2 import (
     CLUSTER_COL_TO_REP,
     PsaV2Bundle,
+    SITE_ENCODING_MODES,
     V2_KMEANS_N_INIT,
     V2_PERIOD_RANGE,
+    VARIANT_ID_TO_REP_MODE,
     _prepare_masked_series_arrays,
     _select_analytical_periods,
     apply_cluster_map,
@@ -343,29 +352,27 @@ def plot_psa_signals(
         plt.savefig(out_dir / "fig_04_semelhanca_psa.png", dpi=300)
         plt.close()
 
-    # Figura 5: Vetores de Pré-processamento (perfis de treino na faixa analítica)
-    fig, axs = plt.subplots(2, 2, figsize=(10, 8))
+    # Figura 5: Vetores de Pré-processamento (3 perfis ativos de treino na faixa analítica)
+    fig, axs = plt.subplots(1, 3, figsize=(15, 4))
     if support_counts is not None and not support_counts.empty:
         min_support = int(support_counts.min().min())
         max_support = int(support_counts.max().max())
         fig.suptitle(
             f"Training Spectral Profiles (0.1–2.0 s | Valid Trio Support: {min_support}–{max_support})",
-            y=1.01,
+            y=1.03,
         )
     specs = [
-        ((0, 0), "spectral_coefs", "ln(H/V)", "(a) Log Spectral Ratio (H/V)"),
-        ((0, 1), "spectral_means", "ln(PSA) Site Residual (δS2S)", "(b) Three Axis Site Residuals (δS2S)"),
-        ((1, 0), "spectral_horiz_means", "ln(PSA) Site Residual (δS2S)", "(c) Horizontal Site Residuals (δS2S)"),
-        ((1, 1), "spectral_vert_means", "ln(PSA) Site Residual (δS2S)", "(d) Vertical Site Residuals (δS2S)"),
+        (0, "spectral_coefs", "ln(H/V)", "(a) Log Spectral Ratio (H/V)"),
+        (1, "spectral_means", "ln(PSA) Site Residual (δS2S)", "(b) Three Axis Site Residuals (δS2S)"),
+        (2, "spectral_horiz_means", "ln(PSA) Site Residual (δS2S)", "(c) Horizontal Site Residuals (δS2S)"),
     ]
-    for (r_idx, c_idx), rep_key, ylabel, title in specs:
+    for col_idx, rep_key, ylabel, title in specs:
         df_rep = train_means[rep_key]
         periods = df_rep.index.to_numpy(dtype=float)
-        axs[r_idx, c_idx].plot(periods, df_rep.to_numpy(dtype=float))
-        axs[r_idx, c_idx].set_ylabel(ylabel)
-        axs[r_idx, c_idx].set_title(title)
-        if r_idx == 1:
-            axs[r_idx, c_idx].set_xlabel("Period (s)")
+        axs[col_idx].plot(periods, df_rep.to_numpy(dtype=float))
+        axs[col_idx].set_ylabel(ylabel)
+        axs[col_idx].set_title(title)
+        axs[col_idx].set_xlabel("Period (s)")
 
     plt.tight_layout()
     plt.savefig(out_dir / "fig_05_vetores_pre_processamento.png", dpi=300)
@@ -380,7 +387,7 @@ def plot_clustering_results(
     random_state: int | None = None,
     figures_dir: str | Path = FIGURES_DIR,
 ) -> None:
-    """Gera Figuras 6 a 10 usando exclusivamente perfis de treino e K configurado."""
+    """Gera Figuras 6 a 9 usando exclusivamente perfis de treino e K configurado."""
     print("Gerando Figuras de Clusterização (apenas perfis de treino)...")
     out_dir = Path(figures_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -411,7 +418,7 @@ def plot_clustering_results(
     plt.savefig(out_dir / "fig_06_silhouette_spectral_means.png", dpi=300)
     plt.close()
 
-    # Figuras 7 a 10: Agrupamentos KMeans (respeitando K configurado)
+    # Figuras 7 a 9: Agrupamentos KMeans (respeitando K configurado para os 3 perfis ativos)
     mapping = {
         "spectral_means": (
             "fig_07_kmeans_spectral_means.png",
@@ -426,11 +433,6 @@ def plot_clustering_results(
         "spectral_horiz_means": (
             "fig_09_kmeans_spectral_horiz_means.png",
             "Horizontal Site Residuals (δS2S)",
-            "δS2S (ln PSA)",
-        ),
-        "spectral_vert_means": (
-            "fig_10_kmeans_spectral_vert_means.png",
-            "Vertical Site Residuals (δS2S)",
             "δS2S (ln PSA)",
         ),
     }
@@ -500,12 +502,12 @@ def plot_regression_results(
             return
 
         pipeline = pipelines[model_name]
-        preds = np.asarray(pipeline.predict(df_test)).flatten()
+        preds = predict_linear_pga(model_name, pipeline, df_test)
 
         fig, ax = plt.subplots(figsize=(6, 5))
         sns.scatterplot(
             x=np.log(df_test["peak_ground_acceleration"]),
-            y=np.log(np.abs(preds)),
+            y=np.log(np.clip(preds, 1e-12, None)),
             ax=ax,
             alpha=0.6,
         )
@@ -599,8 +601,7 @@ def plot_regionalization_and_simulation(
         for i in range(k_horiz):
             sim_i = base_simulation.copy()
             sim_i["clusters_spectral_horiz_means"] = i
-            pred = np.asarray(pipeline.predict(sim_i)).flatten()[0]
-            sim_i["pga_pred"] = np.exp(pred)
+            sim_i["pga_pred"] = float(predict_linear_pga(model_name, pipeline, sim_i)[0])
             simulations.append(sim_i)
 
         df_sim = pd.concat(simulations).reset_index(drop=True)
@@ -610,6 +611,8 @@ def plot_regionalization_and_simulation(
             data=df_sim,
             x="clusters_spectral_horiz_means",
             y="pga_pred",
+            hue="clusters_spectral_horiz_means",
+            legend=False,
             ax=ax,
             palette="viridis",
         )
@@ -622,6 +625,107 @@ def plot_regionalization_and_simulation(
         plt.close()
     else:
         print(f"Modelo {model_name} indisponível para gerar a simulação (Fig 14).")
+
+
+def plot_encoding_comparison(
+    df_test: pd.DataFrame,
+    pipelines: dict[str, Any],
+    *,
+    figures_dir: str | Path = FIGURES_DIR,
+) -> None:
+    """Gera Figuras 15 e 16 comparando Baseline, hard_kmeans, kmeans_dist e wpca.
+
+    Requer em ``df_test`` as colunas ``peak_ground_acceleration``, ``seismic_id``
+    e ``station_key``. Identifica a variante a partir de chaves no formato
+    ``"<Regressor> with PSA <variant_id>"`` (com fallback para ``"other"`` se
+    desconhecida), aplica ``predict_linear_pga`` com piso ``1e-12`` antes de
+    ``np.log`` e grava ``fig_15_comparacao_codificacoes_log_rmse.png`` e
+    ``fig_16_comparacao_codificacoes_phi_s2s.png`` em ``figures_dir``.
+    Omite com aviso caso ``pipelines`` ou ``df_test`` estejam vazios.
+    """
+    if not pipelines or df_test.empty:
+        print(
+            "Aviso: pipelines ou df_test vazios; omitindo fig_15 e fig_16 (encoding_comparison)."
+        )
+        return
+
+    print("Gerando Figuras Comparativas de Codificações (Figuras 15 e 16)...")
+    out_dir = Path(figures_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    y_true = df_test["peak_ground_acceleration"].to_numpy(dtype=float)
+    seismic_ids = df_test["seismic_id"].to_numpy()
+    station_keys = df_test["station_key"].to_numpy()
+
+    rows: list[dict[str, Any]] = []
+    for model_name, pipeline in pipelines.items():
+        if " with PSA " in model_name:
+            regressor, variant_id = model_name.split(" with PSA ", 1)
+            rep, encoding_mode = VARIANT_ID_TO_REP_MODE.get(
+                variant_id, ("other", "other")
+            )
+        else:
+            regressor = model_name
+            rep = "baseline"
+            encoding_mode = "baseline"
+
+        preds = np.clip(
+            predict_linear_pga(model_name, pipeline, df_test), 1e-12, None
+        )
+        log_rmse = float(np.sqrt(np.mean((np.log(y_true) - np.log(preds)) ** 2)))
+        decomp = compute_residual_decomposition(
+            y_true, preds, seismic_ids, station_keys
+        )
+        rows.append(
+            {
+                "model_name": model_name,
+                "regressor": regressor,
+                "representation": rep,
+                "encoding_mode": encoding_mode,
+                "test_log_rmse": log_rmse,
+                "phi_s2s": float(decomp["phi_s2s"]),
+            }
+        )
+
+    df_metrics = pd.DataFrame(rows)
+    encoding_order = [
+        mode
+        for mode in ("baseline", *SITE_ENCODING_MODES)
+        if mode in set(df_metrics["encoding_mode"])
+    ]
+
+    for metric_col, filename, ylabel, title in (
+        (
+            "test_log_rmse",
+            "fig_15_comparacao_codificacoes_log_rmse.png",
+            "Test Log RMSE (ln PGA)",
+            "Comparison of Site Encodings: Test Log RMSE",
+        ),
+        (
+            "phi_s2s",
+            "fig_16_comparacao_codificacoes_phi_s2s.png",
+            "Site-to-Site Variability (φS2S)",
+            "Comparison of Site Encodings: Site-to-Site Residual (φS2S)",
+        ),
+    ):
+        fig, ax = plt.subplots(figsize=(10, 5))
+        sns.barplot(
+            data=df_metrics,
+            x="regressor",
+            y=metric_col,
+            hue="encoding_mode",
+            hue_order=encoding_order,
+            errorbar=None,
+            ax=ax,
+        )
+        ax.set_xlabel("Regressor")
+        ax.set_ylabel(ylabel)
+        ax.set_title(title)
+        ax.tick_params(axis="x", rotation=20)
+        ax.legend(title="Site Encoding", frameon=True)
+        plt.tight_layout()
+        plt.savefig(out_dir / filename, dpi=300)
+        plt.close()
 
 
 def run_figures_pipeline(
@@ -656,8 +760,8 @@ def run_figures_pipeline(
         exigindo vínculo compatível (``require_binding=True``).
     plot_handlers:
         Mapeamento opcional por estágio (``"eda"``, ``"psa"``, ``"clustering"``,
-        ``"regression"``, ``"regionalization"``) para substituir funções gráficas
-        em testes de integração.
+        ``"regression"``, ``"regionalization"``, ``"encoding_comparison"``) para
+        substituir funções gráficas em testes de integração.
 
     Retorno
     -------
@@ -741,6 +845,9 @@ def run_figures_pipeline(
     regionalization_fn = handlers.get(
         "regionalization", plot_regionalization_and_simulation
     )
+    encoding_comparison_fn = handlers.get(
+        "encoding_comparison", plot_encoding_comparison
+    )
 
     eda_fn(prepared.eligible_df, world, figures_dir=resolved_figures_dir)
     psa_fn(
@@ -766,6 +873,17 @@ def run_figures_pipeline(
         k_values=k_values,
         figures_dir=resolved_figures_dir,
     )
+    if load_models and pipelines:
+        encoding_comparison_fn(
+            prepared.test_df,
+            pipelines,
+            figures_dir=resolved_figures_dir,
+        )
+    else:
+        print(
+            "Aviso: load_models=False ou nenhum pipeline carregado; "
+            "omitindo fig_15 e fig_16 (encoding_comparison)."
+        )
 
     print(f"\nConcluído! Todas as figuras foram salvas em: {resolved_figures_dir}")
     return {

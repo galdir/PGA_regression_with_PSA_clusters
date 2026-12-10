@@ -13,12 +13,11 @@
 * `log_depth` (`np.log(depth)`)
 * `source_off_shore`
 
-**Categóricas (Features de Estudo / Cluster PSA):**
-* Avaliadas individualmente em pipelines separados:
-  * `clusters_spectral_coefs`
-  * `clusters_spectral_means`
-  * `clusters_spectral_horiz_means`
-  * `clusters_spectral_vert_means`
+**Codificações espectrais de estação (3 perfis ativos × 3 modos = 9 variantes):**
+* Avaliadas individualmente em pipelines separados contra o baseline sem PSA:
+  * `hard_kmeans` (categórica via `OneHotEncoder`): `clusters_spectral_coefs` (K=4), `clusters_spectral_means` (K=4), `clusters_spectral_horiz_means` (K=3).
+  * `kmeans_dist` (contínua numérica via `StandardScaler`): `kmeans_dist_spectral_coefs` (4D), `kmeans_dist_spectral_means` (4D), `kmeans_dist_spectral_horiz_means` (3D).
+  * `wpca` (contínua numérica via `StandardScaler`): `wpca_spectral_coefs` (4D), `wpca_spectral_means` (4D), `wpca_spectral_horiz_means` (3D).
 
 ## 2. Pipeline de Pré-processamento
 * **Numéricas**: Padronização através do `StandardScaler`.
@@ -58,3 +57,6 @@ Métricas acompanhadas para o conjunto de testes (exigindo valores finitos e est
 * **Intervalo de Confiança (95%) (`conf_interval_lower`, `conf_interval_upper`)**: Calculado estatisticamente (SciPy) usando a variância dos erros quadráticos das predições do conjunto de teste contra os valores reais.
 * **Log RMSE (`test_log_rmse`)**: RMSE em logaritmo natural `log(PGA)`.
 * **Log R² (`log_r2`)**: Coeficiente de Determinação em logaritmo natural `log(PGA)`.
+* **Decomposição sequencial empírica de resíduos (`compute_residual_decomposition`)**: $\sigma_{\text{total}}$, $\mu$, $\tau$ (entre-eventos), $\phi_{S2S}$ (entre-estações) e $\phi_{SS}$ (intra-sítio) em $\ln(\text{PGA})$.
+* **Block bootstrap pareado (`compute_paired_block_bootstrap`)**: Comparação pareada por `seismic_id` contra o baseline sem PSA (`paired_block_bootstrap.csv`) com intervalos de confiança e p-valores empíricos em $\Delta\text{log-RMSE}$ e $\Delta\text{lin-RMSE}$.
+* **Validação multi-split (`run_multisplit.py`)**: Avaliação em 5 partições MILP distintas (`known_stations_mw_stratified_v3`) com recálculo independente de perfis e codificações por split (`multisplit_validation_per_split.csv`, `multisplit_validation_summary.csv`).

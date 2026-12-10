@@ -75,7 +75,6 @@ def _make_cluster_analysis_fixture(
             "spectral_coefs": 2,
             "spectral_means": 2,
             "spectral_horiz_means": 2,
-            "spectral_vert_means": 2,
         },
     }
     return pga_path, psa_dir, cfg
@@ -152,7 +151,7 @@ def test_cluster_analysis_seam1_uses_training_profiles_and_preserves_config(
 
     assert dict(config.OPTIMAL_K_VALUES) == configured_before
     assert res_a["configured_k_values"] == dict(config.OPTIMAL_K_VALUES)
-    assert len(observed_a) == 4
+    assert len(observed_a) == 3
     for title, df_a in observed_a.items():
         # Faixa analítica [0.1, 2.0] s (exclui 0.05 e 3.0)
         assert df_a.index.tolist() == [0.1, 0.5, 1.0, 2.0]
@@ -227,7 +226,6 @@ def _make_figures_fixture(
             "spectral_coefs": 2,
             "spectral_means": 2,
             "spectral_horiz_means": 2,
-            "spectral_vert_means": 2,
         },
     }
     return pga_path, psa_dir, cfg
@@ -684,13 +682,13 @@ def test_plot_psa_signals_figure5_uses_dimensionless_log_hv_and_s2s_labels(
     assert (figures_dir / "fig_05_vetores_pre_processamento.png").is_file()
     ylabels = fig5_meta["ylabels"]
     titles = fig5_meta["titles"]
+    assert len(ylabels) == 3
     assert all("cm/s²" not in y for y in ylabels)
     assert ylabels[0] == "ln(H/V)"
-    assert ylabels[1:] == ["ln(PSA) Site Residual (δS2S)"] * 3
+    assert ylabels[1:] == ["ln(PSA) Site Residual (δS2S)"] * 2
     assert titles[0] == "(a) Log Spectral Ratio (H/V)"
     assert "Three Axis" in titles[1] and "δS2S" in titles[1]
     assert "Horizontal" in titles[2] and "δS2S" in titles[2]
-    assert "Vertical" in titles[3] and "δS2S" in titles[3]
 
 
 def test_plot_clustering_results_uses_weighted_kmeans_n_init_50_and_unweighted_physical_plots(
@@ -722,7 +720,6 @@ def test_plot_clustering_results_uses_weighted_kmeans_n_init_50_and_unweighted_p
             "spectral_means",
             "spectral_coefs",
             "spectral_horiz_means",
-            "spectral_vert_means",
         )
     }
     expected_weighted = {
@@ -771,8 +768,8 @@ def test_plot_clustering_results_uses_weighted_kmeans_n_init_50_and_unweighted_p
         figures_dir=figures_dir,
     )
 
-    # 4 chamadas da Fig 6 + 4 chamadas das Figs 7-10
-    assert len(captured_kmeans) == 8
+    # 4 chamadas da Fig 6 + 3 chamadas das Figs 7-9
+    assert len(captured_kmeans) == 7
     for call in captured_kmeans:
         assert call["n_init"] == 50
         np.testing.assert_allclose(call["X"], expected_weighted["spectral_means"])
@@ -781,7 +778,6 @@ def test_plot_clustering_results_uses_weighted_kmeans_n_init_50_and_unweighted_p
         ("fig_07_kmeans_spectral_means.png", "δS2S (ln PSA)"),
         ("fig_08_kmeans_spectral_coefs.png", "ln(H/V)"),
         ("fig_09_kmeans_spectral_horiz_means.png", "δS2S (ln PSA)"),
-        ("fig_10_kmeans_spectral_vert_means.png", "δS2S (ln PSA)"),
     ):
         assert (figures_dir / fig_name).is_file()
         meta = fig_axes_data[fig_name]
@@ -791,5 +787,6 @@ def test_plot_clustering_results_uses_weighted_kmeans_n_init_50_and_unweighted_p
             np.testing.assert_allclose(xdata, periods)
             # Curvas físicas não ponderadas preservam valores negativos (sem MinMaxScaler)
             assert np.min(ydata) < 0.0
+    assert not (figures_dir / "fig_10_kmeans_spectral_vert_means.png").exists()
 
 

@@ -4,6 +4,8 @@ import seaborn as sns
 import numpy as np
 import pandas as pd
 
+from evaluation import predict_linear_pga
+
 # Funções utilitárias de formatação para mapas
 def _longitude_formatter(x, p):
     return f'{x}°W'
@@ -39,13 +41,14 @@ def plot_regression_scatter(trained_pipelines: dict, test_set: pd.DataFrame, mod
         if model not in trained_pipelines:
             continue
             
-        test_pred = trained_pipelines[model].predict(test_set)
+        test_pred = predict_linear_pga(model, trained_pipelines[model], test_set)
         plot_title = model.split('with')[0] if 'with' in model else model
 
-        if len(test_pred.shape) > 1:
-            test_pred = test_pred[:, 0]
-            
-        sns.scatterplot(ax=axes[i], x=np.log(test_set['peak_ground_acceleration']), y=np.log(np.abs(test_pred)))
+        sns.scatterplot(
+            ax=axes[i],
+            x=np.log(test_set['peak_ground_acceleration']),
+            y=np.log(np.clip(test_pred, 1e-12, None)),
+        )
 
         # Linha de referência (y=x)
         lims = [-4, 7]
