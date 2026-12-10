@@ -1,7 +1,7 @@
 {
-  "binding_schema_version": "psa_v2_model_binding_v5",
-  "context_schema_version": "psa_v2_experiment_context_v5",
-  "context_hash": "ebe75bcca7fa1f633d540b9b743534a556039dea655c7c40f540cef99755012b",
+  "binding_schema_version": "psa_v2_model_binding_v6",
+  "context_schema_version": "psa_v2_experiment_context_v6",
+  "context_hash": "35db56832332a10905b7b045f56b334e4c564e4662a3f02712bded0589613d71",
   "publication_version": "v0005",
   "analysis_magnitude_column": "gcmt_mw",
   "model_num_features": [
@@ -11,7 +11,22 @@
     "log_depth",
     "source_off_shore"
   ],
-  "clustering_policy": {
+  "site_encoding_policy": {
+    "active_representations": [
+      "spectral_coefs",
+      "spectral_means",
+      "spectral_horiz_means"
+    ],
+    "encoding_modes": [
+      "hard_kmeans",
+      "kmeans_dist",
+      "wpca"
+    ],
+    "k_values": {
+      "spectral_coefs": 4,
+      "spectral_means": 4,
+      "spectral_horiz_means": 3
+    },
     "profile_method": "log_hv_and_gmpe_ols_s2s_v1",
     "period_weighting": "sqrt_delta_log_period",
     "scaling_policy": "none",
@@ -22,7 +37,9 @@
       "calculated_hypocentral_distance",
       "log_depth",
       "source_off_shore"
-    ]
+    ],
+    "wpca_n_components_policy": "match_optimal_k",
+    "wpca_sign_policy": "max_abs_loading_positive"
   },
   "split_protocol": {
     "protocol_id": "known_stations_mw_stratified_v3",
@@ -62,6 +79,6 @@
     "records": "5503ab3bd926e9c2435f31ef00ca3805f50078d06fc224c5edbb8e331e11698b",
     "series": "49c5ab7c5dfa355a762c7fb3e7edebac3fd627211bb0f2bada3c688cd16224d0"
   },
-  "cluster_column": null,
-  "representation_binding": null
+  "variant_id": null,
+  "variant_binding": null
 }

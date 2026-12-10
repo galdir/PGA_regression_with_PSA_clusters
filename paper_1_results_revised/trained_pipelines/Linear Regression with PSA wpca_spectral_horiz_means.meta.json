@@ -1,0 +1,96 @@
+{
+  "binding_schema_version": "psa_v2_model_binding_v6",
+  "context_schema_version": "psa_v2_experiment_context_v6",
+  "context_hash": "35db56832332a10905b7b045f56b334e4c564e4662a3f02712bded0589613d71",
+  "publication_version": "v0005",
+  "analysis_magnitude_column": "gcmt_mw",
+  "model_num_features": [
+    "gcmt_mw",
+    "log_hypocentral_distance",
+    "calculated_hypocentral_distance",
+    "log_depth",
+    "source_off_shore"
+  ],
+  "site_encoding_policy": {
+    "active_representations": [
+      "spectral_coefs",
+      "spectral_means",
+      "spectral_horiz_means"
+    ],
+    "encoding_modes": [
+      "hard_kmeans",
+      "kmeans_dist",
+      "wpca"
+    ],
+    "k_values": {
+      "spectral_coefs": 4,
+      "spectral_means": 4,
+      "spectral_horiz_means": 3
+    },
+    "profile_method": "log_hv_and_gmpe_ols_s2s_v1",
+    "period_weighting": "sqrt_delta_log_period",
+    "scaling_policy": "none",
+    "n_init": 50,
+    "s2s_covariates": [
+      "gcmt_mw",
+      "log_hypocentral_distance",
+      "calculated_hypocentral_distance",
+      "log_depth",
+      "source_off_shore"
+    ],
+    "wpca_n_components_policy": "match_optimal_k",
+    "wpca_sign_policy": "max_abs_loading_positive"
+  },
+  "split_protocol": {
+    "protocol_id": "known_stations_mw_stratified_v3",
+    "protocol_version": "3.0",
+    "target_test_ratio_rational": {
+      "numerator": 1,
+      "denominator": 5,
+      "text": "1/5"
+    },
+    "random_state": 42,
+    "strata_ids": [
+      "mw_le_6_08",
+      "mw_6_08_to_6_5",
+      "mw_6_5_to_7_2",
+      "mw_gt_7_2"
+    ],
+    "criteria_hierarchy": [
+      "max_record_stratum_dev",
+      "sum_record_stratum_dev",
+      "total_record_dev",
+      "max_event_stratum_dev",
+      "sum_event_stratum_dev",
+      "total_event_dev"
+    ],
+    "magnitude_envelope_policy": "at_least_one_min_and_max_in_train",
+    "train_pre_lof_mw_range": [
+      5.6,
+      8.2
+    ]
+  },
+  "input_hashes": {
+    "pga_catalog": "696bcc83214d03bf81d5c3065194bf9484b87584fdc5e3aa29b9f84744280bb6",
+    "execution_report": "be7b522099cde436177b9b3b58f4ad7fb953d3c02aec8441a73acad0bfb79460",
+    "invalid_periods": "fcfa146c86fdd2256488a165e1c8a3c29d5cae5c84d1f568e65a280d69c78c89",
+    "manifest": "aab33dcdbc06ca595724a843562bb5c56d879ba1a5e06943fcea2748fbe68c76",
+    "matrix": "1adc8eb5d7708071982be177f582788e840418456c2960bfd9ae7b6d18e1d1a2",
+    "records": "5503ab3bd926e9c2435f31ef00ca3805f50078d06fc224c5edbb8e331e11698b",
+    "series": "49c5ab7c5dfa355a762c7fb3e7edebac3fd627211bb0f2bada3c688cd16224d0"
+  },
+  "variant_id": "wpca_spectral_horiz_means",
+  "variant_binding": {
+    "variant_id": "wpca_spectral_horiz_means",
+    "encoding_mode": "wpca",
+    "representation": "spectral_horiz_means",
+    "feature_cols": [
+      "wpca_spectral_horiz_means_pc0",
+      "wpca_spectral_horiz_means_pc1",
+      "wpca_spectral_horiz_means_pc2"
+    ],
+    "is_categorical": false,
+    "k": 3,
+    "profile_method": "gmpe_ols_s2s_residual"
+  }
+}
