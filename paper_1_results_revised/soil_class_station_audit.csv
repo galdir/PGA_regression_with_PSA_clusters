@@ -1,0 +1,150 @@
+station_key,soil_class,n_records,n_missing_soil_type,raw_soil_types,valid_macroclasses,had_explicit_unknown_transition,monotonic_transition_verified
+ACAC,stiff_transition,21,0,ARENA - LIMO - ARCILLA | ARENA-LIMO-ARCILLA,stiff_transition,False,True
+ACAD,stiff_transition,19,0,LIMO ARENOSO,stiff_transition,False,True
+ACAM,rock,14,0,ROCA,rock,False,True
+ACAN,rock,2,0,GRANITO ALTERADO,rock,False,True
+ACAP,rock,2,0,ROCA GRANITICA,rock,False,True
+ACAR,soft_alluvial,18,0,ALUVIAL,soft_alluvial,False,True
+ACAZ,stiff_transition,21,0,DEPOSITO BARRA,stiff_transition,False,True
+ACP2,rock,15,0,ROCA,rock,False,True
+ACPD,rock,4,0,ROCA,rock,False,True
+AGCA,rock,15,0,ROCA,rock,False,True
+ARTG,rock,1,0,ROCA,rock,False,True
+ATYC,rock,26,0,ROCA,rock,False,True
+AZIH,rock,4,0,ROCA,rock,False,True
+BHPP,rock,8,0,ROCA | ROCA BASALTICA,rock,False,True
+CALE,rock,13,0,ROCA,rock,False,True
+CANA,rock,9,0,ROCA,rock,False,True
+CAOE,soft_alluvial,1,0,ZONA DE LAGO,soft_alluvial,False,True
+CAOO,soft_alluvial,1,0,ZONA DE LAGO,soft_alluvial,False,True
+CAOT,soft_alluvial,2,1,ZONA DE LAGO,soft_alluvial,False,True
+CAPP,soft_alluvial,1,0,COMPRESIBLE,soft_alluvial,False,True
+CAYA,soft_alluvial,3,0,TERRENO BLANDO,soft_alluvial,False,True
+CAYR,rock,4,1,ROCA,rock,False,True
+CCCL,unclassified_or_generic,2,0,SUELO,,False,True
+CDAF,soft_alluvial,3,0,ARCILLA,soft_alluvial,False,True
+CDAO,soft_alluvial,23,0,ARCILLA,soft_alluvial,False,True
+CDGU,rock,12,0,ROCA,rock,False,True
+CHFL,rock,28,0,ROCA,rock,False,True
+CHPA,soft_alluvial,9,0,? | ALUVIAL,soft_alluvial,True,True
+COLL,rock,6,0,ROCA,rock,False,True
+COMA,rock,7,0,ROCA,rock,False,True
+COMD,rock,20,1,ROCA,rock,False,True
+COPL,rock,24,0,ROCA,rock,False,True
+COYC,rock,21,0,ROCA,rock,False,True
+COYQ,rock,9,0,ROCA,rock,False,True
+CPDR,rock,5,0,ROCA,rock,False,True
+CSE2,rock,1,0,ROCA,rock,False,True
+CSER,rock,10,0,ROCA,rock,False,True
+CTCL,unclassified_or_generic,2,0,MONUMENTO ARQUEOLOGICO,,False,True
+CU01,rock,2,0,ROCA | ROCA BASALTICA,rock,False,True
+CU02,rock,1,0,ROCA,rock,False,True
+CU03,rock,1,0,ROCA,rock,False,True
+CUIP,rock,1,0,ROCA,rock,False,True
+CUMV,rock,2,0,ROCA,rock,False,True
+CUP1,rock,9,0,ROCA BASALTICA,rock,False,True
+CUP2,rock,8,0,ROCA BASALTICA,rock,False,True
+CUP3,rock,2,0,ROCA BASALTICA,rock,False,True
+CUP4,rock,10,0,ROCA BASALTICA,rock,False,True
+CUP5,rock,31,0,ROCA BASALTICA,rock,False,True
+CUP6,rock,1,0,ROCA BASALTICA,rock,False,True
+DFRO,stiff_transition,16,0,ZONA DE TRANSICION,stiff_transition,False,True
+DFVG,stiff_transition,4,0,ARCILLA COMPACTA,stiff_transition,False,True
+ESTA,rock,1,0,ROCA,rock,False,True
+FEPP,stiff_transition,4,0,RELLENO SEMICOMPACTADO,stiff_transition,False,True
+FIC2,rock,2,0,ROCA,rock,False,True
+GALE,rock,5,0,ROCA,rock,False,True
+GDLC,soft_alluvial,4,0,BLANDO,soft_alluvial,False,True
+GDLP,soft_alluvial,3,0,BLANDO,soft_alluvial,False,True
+HMTT,rock,23,0,ROCA,rock,False,True
+HUAM,rock,20,0,ROCA,rock,False,True
+JAMI,rock,14,0,ROCA,rock,False,True
+LANE,rock,13,1,ROCA SEDIMENTARIA,rock,False,True
+LLAV,rock,1,0,ROCA,rock,False,True
+LMPP,rock,19,0,ROCA,rock,False,True
+MADI,rock,1,0,ROCA FRACTURADA,rock,False,True
+MADR,rock,3,0,ROCA,rock,False,True
+MAGY,rock,1,0,ROCA,rock,False,True
+MARU,rock,1,0,ROCA,rock,False,True
+MEZO,rock,2,0,ROCA,rock,False,True
+MIHL,soft_alluvial,20,0,BLANDO,soft_alluvial,False,True
+MSAS,rock,2,0,ROCA,rock,False,True
+NILT,rock,16,1,ROCA,rock,False,True
+NITA,rock,9,0,ROCA,rock,False,True
+NUX2,rock,10,0,ROCA,rock,False,True
+NUXC,rock,4,0,ROCA,rock,False,True
+OAXM,soft_alluvial,23,0,ALUVIAL,soft_alluvial,False,True
+OCLL,rock,20,0,ROCA,rock,False,True
+OCTT,rock,11,0,ROCA,rock,False,True
+OMTP,rock,2,0,ROCA,rock,False,True
+OXAE,soft_alluvial,17,0,SUELO BLANDO,soft_alluvial,False,True
+OXAL,unclassified_or_generic,18,0,SUELO,,False,True
+OXBJ,rock,22,0,ROCA,rock,False,True
+OXCU,soft_alluvial,18,0,ARCILLA,soft_alluvial,False,True
+OXJM,rock,25,0,ROCA,rock,False,True
+OXLC,rock,23,0,"ROCA, CANTERA",rock,False,True
+OXPC,soft_alluvial,14,0,SUELO BLANDO,soft_alluvial,False,True
+OXPM,unclassified_or_generic,19,0,SUELO,,False,True
+OXTO,soft_alluvial,20,2,SUELO ALUVIAL,soft_alluvial,False,True
+OXXO,unclassified_or_generic,16,0,?,,False,True
+OZST,soft_alluvial,25,0,SUELO BLANDO,soft_alluvial,False,True
+PANG,rock,9,1,ROCA SEDIMENTARIA,rock,False,True
+PAPN,rock,4,0,ROCA,rock,False,True
+PARS,rock,2,0,ROCA,rock,False,True
+PBP2,unclassified_or_generic,15,0,TERRENO LIBRE,,False,True
+PBPP,stiff_transition,1,0,MEDIANA COMPRESIBILIDAD,stiff_transition,False,True
+PENR,stiff_transition,8,0,ZONA DE TRANSICION,stiff_transition,False,True
+PESC,unclassified_or_generic,1,1,,,False,True
+PET2,rock,10,0,ROCA,rock,False,True
+PETA,rock,1,0,ROCA,rock,False,True
+PHPU,unclassified_or_generic,23,1,SUELO,,False,True
+PIJI,soft_alluvial,4,0,BLANDO,soft_alluvial,False,True
+PMOP,soft_alluvial,1,0,ZONA DE LAGO,soft_alluvial,False,True
+PNTP,stiff_transition,7,0,LIMO ARENOSO,stiff_transition,False,True
+POZU,rock,20,0,GRANITE | GRANITO,rock,False,True
+PTQL,rock,1,0,ROCA,rock,False,True
+PUVA,rock,11,0,ROCA,rock,False,True
+PZPU,rock,26,0,NO CLASIFICADO | ROCA | ROCA (CONO VOLCANICO),rock,True,True
+RABO,rock,29,3,ROCA,rock,False,True
+RFPP,unclassified_or_generic,12,0,ESTRUCTURA,,False,True
+RIOG,rock,6,2,ROCA,rock,False,True
+SCCB,rock,22,0,ROCA,rock,False,True
+SCRU,rock,13,2,ROCA,rock,False,True
+SCT1,soft_alluvial,10,0,ARCILLA,soft_alluvial,False,True
+SCT2,soft_alluvial,31,0,ARCILLA,soft_alluvial,False,True
+SJAL,rock,3,0,ROCA,rock,False,True
+SJLL,rock,13,0,ROCA,rock,False,True
+SLPA,rock,10,0,ROCA,rock,False,True
+SLU2,rock,10,0,ROCA,rock,False,True
+SLUI,rock,5,0,ROCA,rock,False,True
+SMLC,rock,18,0,ROCA,rock,False,True
+SMR2,rock,6,0,ROCA,rock,False,True
+SNJE,rock,15,0,ROCA,rock,False,True
+SODO,soft_alluvial,18,0,ALUVIAL,soft_alluvial,False,True
+SUCH,rock,14,1,ROCA,rock,False,True
+SXPU,rock,24,0,NO CLASIFICADO | TRAVERTINO,rock,True,True
+SXVI,soft_alluvial,3,0,ARCILLA,soft_alluvial,False,True
+TACY,stiff_transition,26,0,SUELO DURO,stiff_transition,False,True
+TAJN,soft_alluvial,9,0,BLANDO,soft_alluvial,False,True
+TAMA,rock,16,0,ROCA,rock,False,True
+TEAC,rock,27,0,ROCA,rock,False,True
+TEJU,rock,13,0,ROCA,rock,False,True
+TGBT,rock,16,0,ROCA,rock,False,True
+THEZ,rock,17,0,ROCA,rock,False,True
+TLHB,soft_alluvial,2,0,ARCILLA,soft_alluvial,False,True
+TLHD,soft_alluvial,3,0,ARCILLA,soft_alluvial,False,True
+TNLP,rock,26,0,ROCA,rock,False,True
+TOMA,rock,4,0,ROCA,rock,False,True
+TOTO,rock,20,0,ROCA,rock,False,True
+TXCR,rock,9,0,ROCA | ROCA METAMORFICA,rock,False,True
+TXS1,soft_alluvial,5,1,ARCILLA,soft_alluvial,False,True
+UAPP,stiff_transition,1,0,ARENA LIMOSA,stiff_transition,False,True
+UNIO,rock,19,1,ROCA,rock,False,True
+URUA,rock,17,0,ROCA,rock,False,True
+VHSA,soft_alluvial,8,0,BLANDO,soft_alluvial,False,True
+VIGA,rock,24,0,ROCA,rock,False,True
+VILE,rock,3,0,ROCA,rock,False,True
+VNTA,rock,22,0,ROCA,rock,False,True
+XALA,rock,23,0,BASALTO,rock,False,True
+XALT,rock,4,0,ROCA,rock,False,True
+ZACA,stiff_transition,2,0,ARCILLA COMPACTA,stiff_transition,False,True
