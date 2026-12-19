@@ -101,10 +101,16 @@ def _assert_optional_frame_equal(
 
 def _assert_frame_dict_equal(
     field_name: str,
-    left: dict[str, pd.DataFrame],
-    right: dict[str, pd.DataFrame],
+    left: dict[str, pd.DataFrame] | None,
+    right: dict[str, pd.DataFrame] | None,
 ) -> None:
-    """Compara dicionários de DataFrames por chave e conteúdo exato."""
+    """Compara dicionários de DataFrames opcionais por chave e conteúdo exato."""
+    if (left is None) != (right is None):
+        raise AssertionError(
+            f"Determinismo falhou em '{field_name}': presença divergente entre execuções."
+        )
+    if left is None or right is None:
+        return
     if set(left.keys()) != set(right.keys()):
         raise AssertionError(
             f"Determinismo falhou em '{field_name}': chaves divergentes "
@@ -131,8 +137,8 @@ def _assert_float64_vector_equal(context_label: str, left: Any, right: Any) -> N
 
 
 def _assert_site_encoding_maps_equal(
-    left: dict[str, dict[str, int | list[float]]] | None,
-    right: dict[str, dict[str, int | list[float]]] | None,
+    left: dict[str, dict[str, int | list[float] | str]] | None,
+    right: dict[str, dict[str, int | list[float] | str]] | None,
 ) -> None:
     """Compara site_encoding_maps com igualdade exata em float64 para vetores contínuos."""
     if (left is None) != (right is None):
@@ -238,6 +244,9 @@ def _assert_prepared_equal(first: PreparedData, second: PreparedData) -> None:
     _assert_site_encoding_maps_equal(first.site_encoding_maps, second.site_encoding_maps)
     _assert_wpca_explained_variance_equal(
         first.wpca_explained_variance, second.wpca_explained_variance
+    )
+    _assert_optional_frame_equal(
+        "soil_class_audit_df", first.soil_class_audit_df, second.soil_class_audit_df
     )
 
     if first.diagnostics != second.diagnostics:

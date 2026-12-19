@@ -75,3 +75,7 @@ _Avoid_: cluster do Evento, rótulo recalculado com PSA de teste
 **Codificação espectral de estação**:
 Representação numérica ou categórica derivada do Perfil espectral de estação no treino pré-LOF usada como atributo de entrada na regressão de PGA — abrangendo tanto o rótulo discreto de Cluster de estação quanto vetores contínuos (como distâncias aos centróides do K-Means ou componentes principais ponderados).
 _Avoid_: feature de cluster (para representações contínuas), embedding de Evento, perfil recalculado no teste
+
+**Classe de solo reportada**:
+Categoria qualitativa de sítio atribuída a uma estação a partir das descrições textuais de solo declaradas nos cabeçalhos dos acelerogramas, usada como referência comparativa tradicional frente às Codificações espectrais de estação. É distinta de classificação geotécnica medida em campo ($V_{S30}$ ou ensaio de solo) e de Perfil espectral de estação.
+_Avoid_: classificação geotécnica medida, classe $V_{S30}$, classe NEHRP/EC8, Cluster de estação

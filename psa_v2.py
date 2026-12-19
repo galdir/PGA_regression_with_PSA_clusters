@@ -10,6 +10,7 @@ import csv
 import hashlib
 import json
 import math
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -80,6 +81,66 @@ VARIANT_ID_TO_REP_MODE: dict[str, tuple[str, str]] = {
     **{f"wpca_{rep}": (rep, "wpca") for rep in ALL_REPRESENTATIONS},
 }
 
+SOIL_CLASS_VARIANT_ID = "soil_class"
+SOIL_CLASS_REPRESENTATION = "reported_soil"
+REPORTED_SOIL_TAXONOMY_VERSION = "reported_soil_4class_v1"
+REPORTED_SOIL_MACROCLASSES: tuple[str, ...] = (
+    "rock",
+    "stiff_transition",
+    "soft_alluvial",
+    "unclassified_or_generic",
+)
+REPORTED_SOIL_EXPLICIT_UNKNOWN_LABELS: frozenset[str] = frozenset(
+    {"?", "NO CLASIFICADO"}
+)
+REPORTED_SOIL_TYPE_TO_CLASS: dict[str, str] = {
+    # rock (13 rótulos)
+    "ROCA": "rock",
+    "ROCA BASALTICA": "rock",
+    "BASALTO": "rock",
+    "GRANITO": "rock",
+    "GRANITE": "rock",
+    "ROCA GRANITICA": "rock",
+    "ROCA SEDIMENTARIA": "rock",
+    "ROCA METAMORFICA": "rock",
+    "ROCA (CONO VOLCANICO)": "rock",
+    "ROCA, CANTERA": "rock",
+    "TRAVERTINO": "rock",
+    "ROCA FRACTURADA": "rock",
+    "GRANITO ALTERADO": "rock",
+    # stiff_transition (10 rótulos)
+    "SUELO DURO": "stiff_transition",
+    "ZONA DE TRANSICION": "stiff_transition",
+    "ARCILLA COMPACTA": "stiff_transition",
+    "RELLENO SEMICOMPACTADO": "stiff_transition",
+    "MEDIANA COMPRESIBILIDAD": "stiff_transition",
+    "DEPOSITO BARRA": "stiff_transition",
+    "LIMO ARENOSO": "stiff_transition",
+    "ARENA LIMOSA": "stiff_transition",
+    "ARENA - LIMO - ARCILLA": "stiff_transition",
+    "ARENA-LIMO-ARCILLA": "stiff_transition",
+    # soft_alluvial (8 rótulos)
+    "ARCILLA": "soft_alluvial",
+    "ALUVIAL": "soft_alluvial",
+    "SUELO ALUVIAL": "soft_alluvial",
+    "SUELO BLANDO": "soft_alluvial",
+    "BLANDO": "soft_alluvial",
+    "TERRENO BLANDO": "soft_alluvial",
+    "ZONA DE LAGO": "soft_alluvial",
+    "COMPRESIBLE": "soft_alluvial",
+    # unclassified_or_generic (6 rótulos explícitos + string vazia; NaN mapeado na função)
+    "SUELO": "unclassified_or_generic",
+    "TERRENO LIBRE": "unclassified_or_generic",
+    "ESTRUCTURA": "unclassified_or_generic",
+    "MONUMENTO ARQUEOLOGICO": "unclassified_or_generic",
+    "?": "unclassified_or_generic",
+    "NO CLASIFICADO": "unclassified_or_generic",
+    "": "unclassified_or_generic",
+}
+CANONICAL_SITE_VARIANT_IDS: tuple[str, ...] = tuple(VARIANT_ID_TO_REP_MODE.keys()) + (
+    SOIL_CLASS_VARIANT_ID,
+)
+
 # O snapshot v0005 publicado possui campos de tamanho autorreferentes em
 # execution_report.json (artifact_sizes/storage_budget) gravados após o cálculo
 # de artifact_hashes['execution_report']; registramos o par exato observado
@@ -116,6 +177,15 @@ class SiteEncodingSpec:
     representation: str
     feature_cols: tuple[str, ...]
     is_categorical: bool
+
+
+SOIL_CLASS_SPEC = SiteEncodingSpec(
+    variant_id=SOIL_CLASS_VARIANT_ID,
+    encoding_mode=SOIL_CLASS_VARIANT_ID,
+    representation=SOIL_CLASS_REPRESENTATION,
+    feature_cols=(SOIL_CLASS_VARIANT_ID,),
+    is_categorical=True,
+)
 
 
 def build_site_encoding_spec(
@@ -202,8 +272,9 @@ class PreparedData:
     support_counts: pd.DataFrame | None = None
     cluster_maps: dict[str, dict[str, int]] | None = None
     site_encoding_specs: dict[str, SiteEncodingSpec] | None = None
-    site_encoding_maps: dict[str, dict[str, int | list[float]]] | None = None
+    site_encoding_maps: dict[str, dict[str, int | list[float] | str]] | None = None
     wpca_explained_variance: dict[str, list[float]] | None = None
+    soil_class_audit_df: pd.DataFrame | None = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -932,6 +1003,209 @@ def _reject_removed_representation(value: str) -> None:
         )
 
 
+def normalize_soil_type_label(raw: Any) -> str | None:
+    """Normaliza um rótulo textual bruto de ``soil_type`` para consulta na tabela canônica.
+
+    Aplica normalização Unicode ``NFKC``, colapso de múltiplos espaços e
+    conversão para maiúsculas. Valores ausentes (``NaN``/``None``) retornam
+    ``None``.
+    """
+    if pd.isna(raw):
+        return None
+    normalized = unicodedata.normalize("NFKC", str(raw))
+    return " ".join(normalized.split()).upper()
+
+
+def consolidate_reported_soil_class(
+    df: pd.DataFrame,
+) -> tuple[dict[str, str], pd.DataFrame]:
+    """Consolida e audita a Classe de solo reportada por Chave da estação.
+
+    Ordena os registros deterministicamente por ``(date, time, record_id)``
+    (usando o índice original como desempate caso ``record_id`` não esteja
+    presente), mapeia cada ``soil_type`` pela tabela exaustiva
+    ``REPORTED_SOIL_TYPE_TO_CLASS`` e valida:
+
+    1. cobertura exaustiva (qualquer rótulo fora da tabela levanta ``ValueError``);
+    2. unicidade geotécnica (no máximo uma macroclasse válida distinta por
+       estação, excluindo ``unclassified_or_generic``);
+    3. monotonicidade cronológica para rótulos explícitos ``?`` e
+       ``NO CLASIFICADO`` (nenhum pode ocorrer em timestamp ``>=`` ao primeiro
+       registro com macroclasse válida). ``NaN`` pontual é tolerado como
+       omissão de cabeçalho.
+
+    Retorna ``(station_map, audit_df)``, com ``audit_df`` ordenado por
+    ``station_key``.
+    """
+    required_cols = ("station_key", "soil_type", "date", "time")
+    missing_cols = [col for col in required_cols if col not in df.columns]
+    if missing_cols:
+        raise ValueError(
+            "Colunas estruturais ausentes para consolidação de 'soil_class': "
+            f"{missing_cols}."
+        )
+
+    for col in ("station_key", "date", "time"):
+        if df[col].isna().any():
+            raise ValueError(
+                f"Valores nulos não permitidos na coluna estrutural '{col}' "
+                "para consolidação de 'soil_class'."
+            )
+        empty_mask = df[col].astype(str).str.strip() == ""
+        if empty_mask.any():
+            raise ValueError(
+                f"Valores vazios não permitidos na coluna estrutural '{col}' "
+                "para consolidação de 'soil_class'."
+            )
+
+    work = df.copy()
+    work["_station_key"] = work["station_key"].astype(str)
+    work["_raw_soil_norm"] = work["soil_type"].map(normalize_soil_type_label)
+    work["_is_missing_soil"] = work["_raw_soil_norm"].isna()
+    work["_tie_breaker"] = (
+        work["record_id"].astype(str)
+        if "record_id" in work.columns
+        else work.index.astype(str)
+    )
+
+    dt_strings = work["date"].astype(str).str.strip() + " " + work["time"].astype(str).str.strip()
+    try:
+        work["_timestamp"] = pd.to_datetime(dt_strings, format="mixed", errors="raise")
+    except Exception as exc:
+        raise ValueError(
+            f"Falha ao interpretar timestamps ('date' + 'time') para validação de 'soil_class': {exc}"
+        ) from exc
+
+    # Validação fail-fast de cobertura exaustiva
+    unmapped_stations: dict[str, set[str]] = {}
+    mapped_classes: list[str] = []
+    for norm_label, st_key in zip(work["_raw_soil_norm"], work["_station_key"]):
+        if norm_label is None:
+            mapped_classes.append("unclassified_or_generic")
+            continue
+        macro = REPORTED_SOIL_TYPE_TO_CLASS.get(norm_label)
+        if macro is None:
+            unmapped_stations.setdefault(norm_label, set()).add(st_key)
+            mapped_classes.append("")
+        else:
+            mapped_classes.append(macro)
+
+    if unmapped_stations:
+        details = "; ".join(
+            f"{label!r} (estações: {sorted(stations)[:5]})"
+            for label, stations in sorted(unmapped_stations.items())
+        )
+        raise ValueError(
+            "Rótulo(s) de 'soil_type' não mapeado(s) na tabela canônica de "
+            f"Classe de solo reportada: {details}."
+        )
+
+    work["_macroclass"] = mapped_classes
+    work = work.sort_values(
+        by=["_station_key", "_timestamp", "_tie_breaker"],
+        kind="mergesort",
+    ).reset_index(drop=True)
+
+    station_map: dict[str, str] = {}
+    audit_rows: list[dict[str, Any]] = []
+
+    for st_key, group in work.groupby("_station_key", sort=True):
+        valid_classes = sorted(
+            {
+                cls
+                for cls in group["_macroclass"]
+                if cls != "unclassified_or_generic"
+            }
+        )
+        if len(valid_classes) > 1:
+            raw_seen = sorted(
+                {lbl for lbl in group["_raw_soil_norm"] if lbl is not None}
+            )
+            raise ValueError(
+                f"Conflito geotécnico na estação {st_key!r}: múltiplas macroclasses "
+                f"válidas distintas encontradas {valid_classes} (rótulos: {raw_seen})."
+            )
+
+        explicit_unknown_rows = group[
+            group["_raw_soil_norm"].isin(REPORTED_SOIL_EXPLICIT_UNKNOWN_LABELS)
+        ]
+        had_explicit_unknown_transition = False
+        monotonic_transition_verified = True
+
+        if valid_classes:
+            consolidated = valid_classes[0]
+            valid_rows = group[group["_macroclass"] == consolidated]
+            first_valid_ts = valid_rows["_timestamp"].iloc[0]
+            first_valid_label = valid_rows["_raw_soil_norm"].iloc[0]
+
+            if not explicit_unknown_rows.empty:
+                had_explicit_unknown_transition = True
+                violations = explicit_unknown_rows[
+                    explicit_unknown_rows["_timestamp"] >= first_valid_ts
+                ]
+                if not violations.empty:
+                    bad_row = violations.iloc[0]
+                    raise ValueError(
+                        f"Violação de monotonicidade cronológica na estação {st_key!r}: "
+                        f"rótulo explícito {bad_row['_raw_soil_norm']!r} em "
+                        f"{bad_row['_timestamp']} ocorre em timestamp >= ao primeiro "
+                        f"registro válido ({first_valid_label!r} -> {consolidated!r} em "
+                        f"{first_valid_ts})."
+                    )
+        else:
+            consolidated = "unclassified_or_generic"
+
+        raw_non_null = sorted(
+            {str(lbl) for lbl in group["_raw_soil_norm"] if lbl is not None}
+        )
+        station_map[str(st_key)] = consolidated
+        audit_rows.append(
+            {
+                "station_key": str(st_key),
+                "soil_class": consolidated,
+                "n_records": int(len(group)),
+                "n_missing_soil_type": int(group["_is_missing_soil"].sum()),
+                "raw_soil_types": " | ".join(raw_non_null),
+                "valid_macroclasses": " | ".join(valid_classes),
+                "had_explicit_unknown_transition": bool(had_explicit_unknown_transition),
+                "monotonic_transition_verified": bool(monotonic_transition_verified),
+            }
+        )
+
+    audit_columns = [
+        "station_key",
+        "soil_class",
+        "n_records",
+        "n_missing_soil_type",
+        "raw_soil_types",
+        "valid_macroclasses",
+        "had_explicit_unknown_transition",
+        "monotonic_transition_verified",
+    ]
+    audit_df = pd.DataFrame(audit_rows, columns=audit_columns)
+    return station_map, audit_df
+
+
+def _resolve_include_soil_class(
+    cluster_col: str | None,
+    cfg: dict[str, Any],
+) -> bool:
+    """Resolve se a variante baseline ``soil_class`` deve ser preparada."""
+    if cluster_col == SOIL_CLASS_VARIANT_ID:
+        return True
+    if "include_soil_class" in cfg:
+        return _require_strict_bool(
+            cfg["include_soil_class"], field_name="include_soil_class"
+        )
+    if (
+        cluster_col == "all"
+        and cfg.get("representations") is None
+        and cfg.get("encoding_modes") is None
+    ):
+        return True
+    return False
+
+
 def _resolve_requested_representations(
     cluster_col: str | None,
     cfg: dict[str, Any],
@@ -955,6 +1229,9 @@ def _resolve_requested_representations(
     if cluster_col is None or cluster_col == "none":
         if bool(cfg.get("run_clusters", False)):
             return list(ALL_REPRESENTATIONS)
+        return []
+
+    if cluster_col == SOIL_CLASS_VARIANT_ID:
         return []
 
     if cluster_col == "all":
@@ -1517,7 +1794,7 @@ def fit_training_cluster_maps(
 
 def apply_site_encoding_map(
     df: pd.DataFrame,
-    encoding_map: dict[str, int | list[float]],
+    encoding_map: dict[str, int | list[float] | str],
     spec: SiteEncodingSpec,
 ) -> pd.DataFrame:
     """Aplica mapa único station_key -> codificação sem descartar linhas nem consultar PSA.
@@ -1527,7 +1804,8 @@ def apply_site_encoding_map(
     df:
         DataFrame contendo a coluna ``station_key``.
     encoding_map:
-        Mapa ``station_key -> int`` (para ``hard_kmeans``) ou
+        Mapa ``station_key -> int`` (para ``hard_kmeans``),
+        ``station_key -> str`` (para ``soil_class``) ou
         ``station_key -> list[float]`` (para codificações contínuas).
     spec:
         Especificação da variante com ``feature_cols`` e ``is_categorical``.
@@ -1536,7 +1814,8 @@ def apply_site_encoding_map(
     -------
     pd.DataFrame
         Cópia de ``df`` com as colunas de ``spec.feature_cols`` preenchidas
-        (``int`` quando ``is_categorical=True``, ``float64`` caso contrário).
+        (``str`` para ``soil_class``, ``int`` para ``hard_kmeans``,
+        ``float64`` para codificações contínuas).
 
     Exceções
     --------
@@ -1554,7 +1833,10 @@ def apply_site_encoding_map(
     out = df.copy()
     if spec.is_categorical:
         col = spec.feature_cols[0]
-        out[col] = stations.map(encoding_map).astype(int)
+        if spec.encoding_mode == SOIL_CLASS_VARIANT_ID:
+            out[col] = stations.map(encoding_map).astype(str)
+        else:
+            out[col] = stations.map(encoding_map).astype(int)
         return out
 
     values = np.asarray([encoding_map[st] for st in stations], dtype=np.float64)
@@ -1688,6 +1970,7 @@ def prepare_v2_population(
     run_split = bool(cfg.get("run_split", True))
     requested_reps = _resolve_requested_representations(cluster_col, cfg)
     requested_modes = _resolve_requested_encoding_modes(cluster_col, cfg, requested_reps)
+    include_soil_class = _resolve_include_soil_class(cluster_col, cfg)
     if requested_reps and not run_split:
         raise ValueError(
             "Construção de perfis espectrais e clusters de treino exige run_split=True."
@@ -1700,6 +1983,13 @@ def prepare_v2_population(
     validate_mw_coherence_by_event(catalog_df)
 
     eligible_df, exclusions_df, reason_counts = select_eligible_sample(catalog_df)
+
+    soil_class_map: dict[str, str] | None = None
+    soil_class_audit_df: pd.DataFrame | None = None
+    if include_soil_class:
+        soil_class_map, soil_class_audit_df = consolidate_reported_soil_class(
+            eligible_df
+        )
 
     mw_finite_count = int(
         _is_finite_numeric(catalog_df[config.ANALYSIS_MAGNITUDE_COLUMN]).sum()
@@ -1726,7 +2016,7 @@ def prepare_v2_population(
     support_counts: pd.DataFrame | None = None
     cluster_maps: dict[str, dict[str, int]] | None = None
     site_encoding_specs: dict[str, SiteEncodingSpec] | None = None
-    site_encoding_maps: dict[str, dict[str, int | list[float]]] | None = None
+    site_encoding_maps: dict[str, dict[str, int | list[float] | str]] | None = None
     wpca_explained_variance: dict[str, list[float]] | None = None
     clustering_diag: dict[str, Any] | None = None
 
@@ -1830,6 +2120,16 @@ def prepare_v2_population(
             if wpca_explained_variance is not None:
                 clustering_diag["wpca_explained_variance"] = wpca_explained_variance
 
+        if include_soil_class and soil_class_map is not None:
+            if site_encoding_specs is None:
+                site_encoding_specs = {}
+            if site_encoding_maps is None:
+                site_encoding_maps = {}
+            site_encoding_specs[SOIL_CLASS_VARIANT_ID] = SOIL_CLASS_SPEC
+            site_encoding_maps[SOIL_CLASS_VARIANT_ID] = soil_class_map
+            train_df = apply_site_encoding_map(train_df, soil_class_map, SOIL_CLASS_SPEC)
+            test_df = apply_site_encoding_map(test_df, soil_class_map, SOIL_CLASS_SPEC)
+
         post_lof_strata_series = train_df[config.ANALYSIS_MAGNITUDE_COLUMN].map(
             assign_magnitude_stratum
         )
@@ -1901,6 +2201,20 @@ def prepare_v2_population(
         diagnostics["split"] = split_info
     if clustering_diag is not None:
         diagnostics["clustering"] = clustering_diag
+    if include_soil_class and soil_class_audit_df is not None:
+        diagnostics["reported_soil"] = {
+            "taxonomy_version": REPORTED_SOIL_TAXONOMY_VERSION,
+            "macroclasses": list(REPORTED_SOIL_MACROCLASSES),
+            "station_count": int(len(soil_class_audit_df)),
+            "class_counts": {
+                str(k): int(v)
+                for k, v in soil_class_audit_df["soil_class"]
+                .value_counts()
+                .sort_index()
+                .to_dict()
+                .items()
+            },
+        }
 
     return PreparedData(
         eligible_df=eligible_df,
@@ -1918,6 +2232,7 @@ def prepare_v2_population(
         site_encoding_specs=site_encoding_specs,
         site_encoding_maps=site_encoding_maps,
         wpca_explained_variance=wpca_explained_variance,
+        soil_class_audit_df=soil_class_audit_df,
     )
 
 

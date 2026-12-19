@@ -45,7 +45,9 @@ def _make_site_encoding_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, A
         _make_pga_row("EV8/STA2_01", "EV8", "STA2", "STA2_01", pga=29.0, magnitude=5.9, magnitude_type="Ms", gcmt_mw=7.8),
     ]
     spectra: dict[str, list[float]] = {}
+    soil_by_station = {"STA1": "ROCA", "STA2": "ALUVIAL", "STA3": "SUELO DURO"}
     for row in pga_rows:
+        row["soil_type"] = soil_by_station[row["station_key"]]
         rid = row["record_id"]
         if row["station_key"] == "STA1":
             spectra[f"{rid}::V"] = [1.0, 2.0, 4.0, 8.0, 16.0]
@@ -332,7 +334,8 @@ def test_prepare_data_variant_selection_encoding_modes_and_no_test_leakage(tmp_p
     )
     for rep in all_prep.profiles:
         pd.testing.assert_frame_equal(all_prep.profiles[rep], mut_prep.profiles[rep])
-    assert all_prep.site_encoding_maps == mut_prep.site_encoding_maps
+    for variant_id, enc_map in all_prep.site_encoding_maps.items():
+        assert mut_prep.site_encoding_maps[variant_id] == enc_map
     assert all_prep.wpca_explained_variance == mut_prep.wpca_explained_variance
 
 
@@ -436,8 +439,9 @@ def test_real_v0005_snapshot_three_profiles_wpca_above_90_percent():
         "spectral_means",
         "spectral_horiz_means",
     }
-    assert len(prepared.site_encoding_specs) == 9
-    assert len(prepared.site_encoding_maps) == 9
+    assert len(prepared.site_encoding_specs) == 10
+    assert len(prepared.site_encoding_maps) == 10
+    assert "soil_class" in prepared.site_encoding_specs
     assert prepared.wpca_explained_variance is not None
 
     for rep, expected_k in (("spectral_coefs", 4), ("spectral_means", 4), ("spectral_horiz_means", 3)):
