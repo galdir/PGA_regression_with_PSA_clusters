@@ -172,12 +172,12 @@ def test_training_seam1_uses_prepare_data_v2_gcmt_mw_seismic_id_and_shared_parti
     expected_train_events = set(expected_prepared.train_df["seismic_id"].astype(str))
     expected_test_events = set(expected_prepared.test_df["seismic_id"].astype(str))
 
-    from psa_v2 import VARIANT_ID_TO_REP_MODE
+    from psa_v2 import CANONICAL_SITE_VARIANT_IDS
 
     base_calls = [c for c in observed_calls if c["cluster_col"] is None]
     cluster_calls = [c for c in observed_calls if c["cluster_col"] is not None]
     assert len(base_calls) >= 1
-    assert {c["cluster_col"] for c in cluster_calls} == set(VARIANT_ID_TO_REP_MODE.keys())
+    assert {c["cluster_col"] for c in cluster_calls} == set(CANONICAL_SITE_VARIANT_IDS)
 
     specs = expected_prepared.site_encoding_specs
     for call in observed_calls:

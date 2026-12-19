@@ -36,23 +36,26 @@ Como executar
     # Otimizar DNN base com 30 tentativas
     python run_tuning.py --model dnn --trials 30
 
-    # Otimizar XGBoost com uma variante específica de codificação espectral
+    # Otimizar XGBoost com uma variante específica de codificação de sítio (PSA ou soil_class)
     python run_tuning.py --model xgb --variant wpca_spectral_means
+    python run_tuning.py --model xgb --variant soil_class
 
-    # Otimizar XGBoost em lote para um modo de codificação ou todas as 9 variantes
+    # Otimizar XGBoost em lote para um modo de codificação espectral ou todas as 10 variantes
     python run_tuning.py --model xgb --encoding wpca
+    python run_tuning.py --model xgb --encoding soil_class
     python run_tuning.py --model xgb --encoding all
 
     # Alias retrocompatível por --cluster
     python run_tuning.py --model xgb --cluster clusters_spectral_means
+    python run_tuning.py --model xgb --cluster soil_class
     python run_tuning.py --model xgb --cluster all
 
 Argumentos
 ----------
 --model    : (Obrigatório) ``rf``, ``xgb`` ou ``dnn``.
---trials   : (Opcional) Número máximo de iterações. Padrão: 500 para RF/XGB, 100 para DNN.
---encoding : (Opcional) ``none``, ``hard_kmeans``, ``kmeans_dist``, ``wpca`` ou ``all``.
---variant  : (Opcional) Identificador de variante canônica (``clusters_<rep>``, ``kmeans_dist_<rep>`` ou ``wpca_<rep>``).
+--trials   : (Opcional) Número máximo de iterações. Padrão: 200 para RF/XGB, 50 para DNN.
+--encoding : (Opcional) ``none``, ``hard_kmeans``, ``kmeans_dist``, ``wpca``, ``soil_class`` ou ``all``.
+--variant  : (Opcional) Identificador de variante canônica (``clusters_<rep>``, ``kmeans_dist_<rep>``, ``wpca_<rep>`` ou ``soil_class``).
 --cluster  : (Opcional) Alias retrocompatível para ``none``, ``all`` ou um ``variant_id`` (padrão: ``none``).
 
 Saída e efeitos observáveis
@@ -60,9 +63,10 @@ Saída e efeitos observáveis
 Grava ``tuning_results_<modelo>[_<variant_id>].json`` em ``config.RESULTS_DIR`` com
 ``objective_metric`` igual a ``"neg_log_rmse"``, ``best_score_neg_log_rmse`` e
 ``best_params``. Com ``--encoding all`` (ou ``--cluster all``), grava incrementalmente
-um arquivo JSON para cada uma das 9 variantes canônicas (sem gerar o arquivo base),
-sobrescrevendo arquivos pré-existentes e interrompendo imediatamente (fail-fast) em
-caso de falha, preservando os arquivos já concluídos.
+um arquivo JSON para cada uma das 10 variantes canônicas de sítio (9 espectrais +
+``soil_class``, sem gerar o arquivo base), sobrescrevendo apenas os arquivos das
+variantes executadas e interrompendo imediatamente (fail-fast) em caso de falha,
+preservando os arquivos já concluídos.
 
 Nota metodológica
 -----------------
@@ -84,10 +88,16 @@ os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
 import config
 from data_preparation import format_preparation_summary, prepare_data
 from modeling import get_variant_preprocessor, tune_dnn, tune_random_forest, tune_xgboost
-from psa_v2 import SITE_ENCODING_MODES, VARIANT_ID_TO_REP_MODE, SiteEncodingSpec
+from psa_v2 import (
+    CANONICAL_SITE_VARIANT_IDS,
+    SITE_ENCODING_MODES,
+    SOIL_CLASS_VARIANT_ID,
+    VARIANT_ID_TO_REP_MODE,
+    SiteEncodingSpec,
+)
 
 _DEFAULT_TRIALS = {"rf": 200, "xgb": 200, "dnn": 50}
-_VALID_ENCODINGS = ("none", *SITE_ENCODING_MODES, "all")
+_VALID_ENCODINGS = ("none", *SITE_ENCODING_MODES, SOIL_CLASS_VARIANT_ID, "all")
 
 
 def _resolve_tuning_targets(
@@ -100,16 +110,16 @@ def _resolve_tuning_targets(
 
     Retorna ``(prepare_target, target_variants, is_batch)``, onde:
     - ``prepare_target`` é o valor encaminhado a ``prepare_data(cluster_col=...)``
-      (``'none'``, ``'all'`` ou um ``variant_id``);
+      (``'none'``, ``'all'``, ``'soil_class'`` ou um ``variant_id`` espectral);
     - ``target_variants`` é ``None`` no baseline ou a lista ordenada de ``variant_id``;
-    - ``is_batch`` é ``True`` para ``encoding='all'``, ``encoding=<modo>`` sem
-      ``variant`` ou ``cluster='all'``.
+    - ``is_batch`` é ``True`` para ``encoding='all'``, ``encoding=<modo espectral>``
+      sem ``variant`` ou ``cluster='all'``.
 
     ``variant`` e ``cluster`` (quando diferente de ``'none'``/``'all'``) devem
     ser compatíveis entre si e com ``encoding``; combinações conflitantes
     levantam ``ValueError``.
     """
-    valid_clusters = ("none", "all", *VARIANT_ID_TO_REP_MODE.keys())
+    valid_clusters = ("none", "all", *CANONICAL_SITE_VARIANT_IDS)
     if not isinstance(cluster, str) or cluster not in valid_clusters:
         raise ValueError(
             f"Valor inválido para cluster: {cluster!r}. "
@@ -122,10 +132,10 @@ def _resolve_tuning_targets(
             f"Opções aceitas: {', '.join(_VALID_ENCODINGS)}."
         )
 
-    if variant is not None and (not isinstance(variant, str) or variant not in VARIANT_ID_TO_REP_MODE):
+    if variant is not None and (not isinstance(variant, str) or variant not in CANONICAL_SITE_VARIANT_IDS):
         raise ValueError(
             f"Variante inválida: {variant!r}. "
-            f"Opções aceitas: {', '.join(VARIANT_ID_TO_REP_MODE.keys())}."
+            f"Opções aceitas: {', '.join(CANONICAL_SITE_VARIANT_IDS)}."
         )
 
     if variant is not None and cluster != "none" and cluster != variant:
@@ -134,14 +144,14 @@ def _resolve_tuning_targets(
         )
 
     explicit_variant = variant if variant is not None else (
-        cluster if cluster in VARIANT_ID_TO_REP_MODE else None
+        cluster if cluster in CANONICAL_SITE_VARIANT_IDS else None
     )
 
     if encoding is None:
         if explicit_variant is not None:
             return explicit_variant, [explicit_variant], False
         if cluster == "all":
-            return "all", list(VARIANT_ID_TO_REP_MODE.keys()), True
+            return "all", list(CANONICAL_SITE_VARIANT_IDS), True
         return "none", None, False
 
     if encoding == "none":
@@ -155,14 +165,27 @@ def _resolve_tuning_targets(
     if encoding == "all":
         if explicit_variant is not None:
             return explicit_variant, [explicit_variant], False
-        return "all", list(VARIANT_ID_TO_REP_MODE.keys()), True
+        return "all", list(CANONICAL_SITE_VARIANT_IDS), True
 
-    # encoding em SITE_ENCODING_MODES
     if cluster == "all":
         raise ValueError(
             f"Combinação incompatível: encoding={encoding!r} não pode ser usado com cluster='all'."
         )
+
+    if encoding == SOIL_CLASS_VARIANT_ID:
+        if explicit_variant is not None and explicit_variant != SOIL_CLASS_VARIANT_ID:
+            raise ValueError(
+                f"Combinação incompatível: encoding={encoding!r} não contém a variante "
+                f"{explicit_variant!r}."
+            )
+        return SOIL_CLASS_VARIANT_ID, [SOIL_CLASS_VARIANT_ID], False
+
     if explicit_variant is not None:
+        if explicit_variant not in VARIANT_ID_TO_REP_MODE:
+            raise ValueError(
+                f"Combinação incompatível: encoding={encoding!r} não contém a variante "
+                f"{explicit_variant!r}."
+            )
         _, variant_mode = VARIANT_ID_TO_REP_MODE[explicit_variant]
         if variant_mode != encoding:
             raise ValueError(
@@ -261,10 +284,10 @@ def run_tuning_flow(
         Alias retrocompatível para ``'none'`` (padrão), ``'all'`` ou um ``variant_id``.
     encoding:
         Filtro opcional de codificação (``'none'``, ``'hard_kmeans'``,
-        ``'kmeans_dist'``, ``'wpca'`` ou ``'all'``).
+        ``'kmeans_dist'``, ``'wpca'``, ``'soil_class'`` ou ``'all'``).
     variant:
         Identificador específico de variante (``clusters_<rep>``,
-        ``kmeans_dist_<rep>`` ou ``wpca_<rep>``).
+        ``kmeans_dist_<rep>``, ``wpca_<rep>`` ou ``'soil_class'``).
     trials:
         Número máximo de iterações; quando omitido, usa o padrão do modelo.
     pga_path, psa_v2_dir, prep_config, random_state:
@@ -415,25 +438,25 @@ def main() -> None:
         default=None,
         choices=list(_VALID_ENCODINGS),
         help=(
-            "Modo de codificação espectral ('none', 'hard_kmeans', "
-            "'kmeans_dist', 'wpca' ou 'all')"
+            "Modo de codificação de sítio ('none', 'hard_kmeans', "
+            "'kmeans_dist', 'wpca', 'soil_class' ou 'all')"
         ),
     )
     parser.add_argument(
         "--variant",
         type=str,
         default=None,
-        choices=list(VARIANT_ID_TO_REP_MODE.keys()),
-        help="Variante específica de codificação espectral para otimizar",
+        choices=list(CANONICAL_SITE_VARIANT_IDS),
+        help="Variante específica de codificação de sítio para otimizar",
     )
     parser.add_argument(
         "--cluster",
         type=str,
         default="none",
-        choices=["none", "all"] + list(VARIANT_ID_TO_REP_MODE.keys()),
+        choices=["none", "all"] + list(CANONICAL_SITE_VARIANT_IDS),
         help=(
-            "Alias retrocompatível: variante/coluna de cluster, 'all' para todas "
-            "as variantes ou 'none' para modelo base (padrão: 'none')"
+            "Alias retrocompatível: variante/coluna de cluster, 'soil_class', "
+            "'all' para todas as 10 variantes ou 'none' para modelo base (padrão: 'none')"
         ),
     )
     args = parser.parse_args()

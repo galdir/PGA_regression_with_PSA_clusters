@@ -101,7 +101,13 @@ from modeling import (
     build_xgboost,
     get_variant_preprocessor,
 )
-from psa_v2 import VARIANT_ID_TO_REP_MODE
+from psa_v2 import (
+    CANONICAL_SITE_VARIANT_IDS,
+    SOIL_CLASS_VARIANT_ID,
+)
+
+REPORTED_SOIL_NAME_SUFFIX = " with reported soil_class"
+SOIL_CLASS_AUDIT_FILENAME = "soil_class_station_audit.csv"
 
 PAIRED_BOOTSTRAP_COLUMNS = [
     "model_name",
@@ -115,6 +121,40 @@ PAIRED_BOOTSTRAP_COLUMNS = [
     "lin_rmse_ci_upper",
     "lin_rmse_p_value",
 ]
+
+
+def _variant_name_suffix(variant_id: str) -> str:
+    """Retorna o sufixo canônico de nomeação de pipeline para uma variante de sítio."""
+    if variant_id == SOIL_CLASS_VARIANT_ID:
+        return REPORTED_SOIL_NAME_SUFFIX
+    return f" with PSA {variant_id}"
+
+
+def _build_bootstrap_comparisons(
+    pipeline_variant_ids: dict[str, str | None],
+    *,
+    baseline_name_override: str | None = None,
+) -> list[tuple[str, str]]:
+    """Constrói os pares ``(model_name, baseline_model)`` do *block bootstrap* pareado.
+
+    Inclui:
+    1. todas as variantes treinadas (``soil_class`` e PSA) contra seu baseline ``none``; e
+    2. todas as variantes PSA treinadas diretamente contra ``"<Regressor> with reported soil_class"``.
+    """
+    vs_none: list[tuple[str, str]] = []
+    vs_soil: list[tuple[str, str]] = []
+    for model_name, variant_id in pipeline_variant_ids.items():
+        if variant_id is None:
+            continue
+        suffix = _variant_name_suffix(variant_id)
+        if not model_name.endswith(suffix):
+            continue
+        prefix = model_name[: -len(suffix)]
+        vs_none.append((model_name, baseline_name_override or prefix))
+        if variant_id != SOIL_CLASS_VARIANT_ID:
+            vs_soil.append((model_name, f"{prefix}{REPORTED_SOIL_NAME_SUFFIX}"))
+
+    return vs_none + vs_soil
 
 
 def set_global_seeds(seed: int) -> None:
@@ -334,7 +374,7 @@ def _train_regression_suite(
 def _compute_residual_and_bootstrap_tables(
     df_test: pd.DataFrame,
     trained_pipelines: dict[str, Pipeline],
-    pipeline_baseline_models: dict[str, str],
+    pipeline_comparisons: list[tuple[str, str]],
     *,
     random_state: int,
 ) -> tuple[dict[str, dict[str, float]], pd.DataFrame]:
@@ -347,9 +387,8 @@ def _compute_residual_and_bootstrap_tables(
         e ``station_key``.
     trained_pipelines : dict[str, Pipeline]
         Pipelines treinados indexados por ``model_name``.
-    pipeline_baseline_models : dict[str, str]
-        Mapeamento ``model_name -> baseline_model`` apenas para modelos variantes
-        que devem ser comparados ao respectivo regressor baseline.
+    pipeline_comparisons : list[tuple[str, str]]
+        Pares ``(model_name, baseline_model)`` a serem comparados por bootstrap pareado.
     random_state : int
         Semente determinística encaminhada para ``compute_paired_block_bootstrap``.
 
@@ -383,7 +422,7 @@ def _compute_residual_and_bootstrap_tables(
         }
 
     bootstrap_rows: list[dict[str, Any]] = []
-    for model_name, baseline_model in pipeline_baseline_models.items():
+    for model_name, baseline_model in pipeline_comparisons:
         if model_name not in preds_by_model or baseline_model not in preds_by_model:
             continue
 
@@ -448,7 +487,8 @@ def run_training_pipeline(
         Diretórios de saída para métricas, pipelines vinculados e ``ExperimentContext``.
     variants:
         Lista de ``variant_id`` avaliadas além do modelo base (padrão: todas as
-        nove variantes canônicas de ``VARIANT_ID_TO_REP_MODE``).
+        dez variantes canônicas de ``CANONICAL_SITE_VARIANT_IDS``: 9 espectrais
+        + ``soil_class``).
     cluster_cols:
         Alias retrocompatível para ``variants`` quando ``variants`` é omitido.
     train_fn:
@@ -487,9 +527,9 @@ def run_training_pipeline(
     elif cluster_cols is not None:
         resolved_variants = list(cluster_cols)
     else:
-        resolved_variants = list(VARIANT_ID_TO_REP_MODE.keys())
+        resolved_variants = list(CANONICAL_SITE_VARIANT_IDS)
 
-    unknown_variants = [v for v in resolved_variants if v not in VARIANT_ID_TO_REP_MODE]
+    unknown_variants = [v for v in resolved_variants if v not in CANONICAL_SITE_VARIANT_IDS]
     if unknown_variants:
         raise ValueError(
             f"Variante(s) desconhecida(s) em run_training_pipeline: {', '.join(unknown_variants)}."
@@ -532,7 +572,6 @@ def run_training_pipeline(
     experiments: dict[str, list[float]] = {}
     trained_pipelines: dict[str, Pipeline] = {}
     pipeline_variant_ids: dict[str, str | None] = {}
-    pipeline_baseline_models: dict[str, str] = {}
 
     if resolved_load_existing:
         print("\n2. Carregando pipelines existentes vinculados ao ExperimentContext...")
@@ -586,7 +625,7 @@ def run_training_pipeline(
                 pipeline_variant_ids[name] = None
 
         specs = prepared.site_encoding_specs or {}
-        print("\n   -> Treinando modelos COM Codificações espectrais de estação")
+        print("\n   -> Treinando modelos COM Codificações de sítio (PSA e soil_class)")
         for variant_id in resolved_variants:
             spec = specs.get(variant_id)
             if spec is None or any(col not in df_train_clean.columns for col in spec.feature_cols):
@@ -594,9 +633,10 @@ def run_training_pipeline(
 
             print(f"      - Variante: {variant_id} (modo={spec.encoding_mode})")
             preprocessor_variant = get_variant_preprocessor(spec)
+            suffix = _variant_name_suffix(variant_id)
 
             if train_fn is not None:
-                model_name = f"Surrogate with PSA {variant_id}"
+                model_name = f"Surrogate{suffix}"
                 _train_variant_with_surrogate(
                     df_train_clean,
                     df_test,
@@ -608,13 +648,11 @@ def run_training_pipeline(
                     trained_pipelines,
                 )
                 pipeline_variant_ids[model_name] = variant_id
-                pipeline_baseline_models[model_name] = "Base Surrogate"
                 continue
 
             var_params = _resolve_suite_tuned_params(
                 variant_id, resolved_results_dir, base_params
             )
-            suffix = f" with PSA {variant_id}"
             before_keys = set(trained_pipelines.keys())
             _train_regression_suite(
                 df_train_clean,
@@ -630,17 +668,23 @@ def run_training_pipeline(
             )
             for name in set(trained_pipelines.keys()) - before_keys:
                 pipeline_variant_ids[name] = variant_id
-                if name.endswith(suffix):
-                    pipeline_baseline_models[name] = name[: -len(suffix)]
 
-        print("\n3. Salvando Resultados, Decomposição de Resíduos, Bootstrap e Pipelines vinculados...")
+        print("\n3. Salvando Resultados, Auditoria de Solo, Decomposição de Resíduos, Bootstrap e Pipelines vinculados...")
+        resolved_results_dir.mkdir(parents=True, exist_ok=True)
+        if prepared.soil_class_audit_df is not None:
+            audit_path = resolved_results_dir / SOIL_CLASS_AUDIT_FILENAME
+            prepared.soil_class_audit_df.to_csv(audit_path, index=False)
+            print(f"Auditoria de classe de solo por estação salva em: {audit_path}")
+        pipeline_comparisons = _build_bootstrap_comparisons(
+            pipeline_variant_ids,
+            baseline_name_override="Base Surrogate" if train_fn is not None else None,
+        )
         extra_metrics, bootstrap_df = _compute_residual_and_bootstrap_tables(
             df_test,
             trained_pipelines,
-            pipeline_baseline_models,
+            pipeline_comparisons,
             random_state=resolved_random_state,
         )
-        resolved_results_dir.mkdir(parents=True, exist_ok=True)
         save_experiments_results(
             experiments,
             str(resolved_results_dir / "experiments_results.csv"),

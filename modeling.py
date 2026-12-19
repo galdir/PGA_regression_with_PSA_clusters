@@ -43,12 +43,13 @@ def get_preprocessor(num_attributes: list, cat_attributes: list = None) -> Colum
 
 
 def get_variant_preprocessor(spec: SiteEncodingSpec | None) -> ColumnTransformer:
-    """Cria o ``ColumnTransformer`` adequado para uma variante de Codificação espectral de estação.
+    """Cria o ``ColumnTransformer`` adequado para uma variante de codificação de sítio.
 
-    Variantes categóricas (``hard_kmeans``) mantêm ``V2_MODEL_NUM_FEATURES`` no
-    bloco numérico e direcionam ``feature_cols`` para ``cat_attributes``;
-    variantes contínuas (``kmeans_dist`` e ``wpca``) concatenam ``feature_cols``
-    em ``num_attributes`` com ``cat_attributes=None`` para habilitar interações
+    Variantes categóricas (``hard_kmeans`` e ``soil_class``) mantêm
+    ``V2_MODEL_NUM_FEATURES`` no bloco numérico e direcionam ``feature_cols``
+    para ``cat_attributes`` (``OneHotEncoder``); variantes contínuas
+    (``kmeans_dist`` e ``wpca``) concatenam ``feature_cols`` em
+    ``num_attributes`` com ``cat_attributes=None`` para habilitar interações
     polinomiais de grau 2 entre atributos GMPE e de sítio.
     """
     num_features = list(config.V2_MODEL_NUM_FEATURES)

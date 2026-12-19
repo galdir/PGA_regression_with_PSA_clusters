@@ -22,7 +22,7 @@ from modeling import (
     build_xgboost,
     get_variant_preprocessor,
 )
-from psa_v2 import VARIANT_ID_TO_REP_MODE, build_site_encoding_spec
+from psa_v2 import CANONICAL_SITE_VARIANT_IDS, build_site_encoding_spec
 from test_v0005_training_tuning import _make_training_fixture
 
 
@@ -87,7 +87,7 @@ def test_continuous_variants_route_to_num_and_enable_poly_interactions():
         ("hard_kmeans", ["clusters_spectral_coefs", "clusters_spectral_means", "clusters_spectral_horiz_means"]),
         ("kmeans_dist", ["kmeans_dist_spectral_coefs", "kmeans_dist_spectral_means", "kmeans_dist_spectral_horiz_means"]),
         ("wpca", ["wpca_spectral_coefs", "wpca_spectral_means", "wpca_spectral_horiz_means"]),
-        ("all", list(VARIANT_ID_TO_REP_MODE.keys())),
+        ("all", list(CANONICAL_SITE_VARIANT_IDS)),
     ],
 )
 def test_run_tuning_flow_encoding_filters_and_writes_incremental_jsons(

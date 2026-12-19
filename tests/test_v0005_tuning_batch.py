@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 import config
-from psa_v2 import VARIANT_ID_TO_REP_MODE
+from psa_v2 import CANONICAL_SITE_VARIANT_IDS
 from test_v0005_training_tuning import (
     _assert_protocol_summary_stdout,
     _make_training_fixture,
@@ -132,9 +132,9 @@ def test_run_tuning_flow_cluster_all_executes_all_clusters_in_order_with_parity(
     _assert_protocol_summary_stdout(batch_stdout)
     assert batch_stdout.count("known_stations_mw_stratified_v3") == 1
 
-    # 3. Execução exatamente nas 9 variantes na ordem canônica, sem cenário base
-    expected_variants = list(VARIANT_ID_TO_REP_MODE.keys())
-    assert len(expected_variants) == 9
+    # 3. Execução exatamente nas 10 variantes canônicas (9 PSA + soil_class), sem cenário base
+    expected_variants = list(CANONICAL_SITE_VARIANT_IDS)
+    assert len(expected_variants) == 10
     assert not (batch_dir / "tuning_results_dnn.json").exists()
 
     # 4. Contrato de retorno {"prepared", "runs"} na ordem exata
@@ -211,7 +211,7 @@ def test_run_tuning_flow_cluster_all_saves_incrementally_and_overwrites(tmp_path
     results_dir = tmp_path / "inc_results"
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    variants = list(VARIANT_ID_TO_REP_MODE.keys())
+    variants = list(CANONICAL_SITE_VARIANT_IDS)
     stale_file = results_dir / f"tuning_results_rf_{variants[0]}.json"
     stale_file.write_text('{"stale": true}', encoding="utf-8")
 
@@ -274,7 +274,7 @@ def test_run_tuning_flow_cluster_all_saves_incrementally_and_overwrites(tmp_path
         tuners={"rf": incremental_tuner},
     )
 
-    assert len(snapshots_during_run) == 9
+    assert len(snapshots_during_run) == 10
     for snap in snapshots_during_run:
         assert all(snap["already_written"])
         assert all(snap["future_not_written"])
@@ -291,7 +291,7 @@ def test_run_tuning_flow_cluster_all_fail_fast_preserves_completed_files(tmp_pat
 
     pga_path, psa_dir, cfg = _make_training_fixture(tmp_path)
     results_dir = tmp_path / "fail_results"
-    variants = list(VARIANT_ID_TO_REP_MODE.keys())
+    variants = list(CANONICAL_SITE_VARIANT_IDS)
     called_cols: list[str] = []
 
     def failing_tuner(
