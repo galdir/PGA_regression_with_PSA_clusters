@@ -2,9 +2,10 @@
 
 Objetivo
 --------
-Avaliar a estabilidade dos regressores e das Codificações espectrais de estação
-em ``n_splits`` (padrão: ``5``) partições determinísticas distintas sob o protocolo
-MILP ``known_stations_mw_stratified_v3``, usando cortes de exclusão
+Avaliar a estabilidade dos regressores, da variante de Classe de solo reportada
+(``soil_class``) e das Codificações espectrais de estação em ``n_splits``
+(padrão: ``5``) partições determinísticas distintas sob o protocolo MILP
+``known_stations_mw_stratified_v3``, usando cortes de exclusão
 (*no-good cuts*) para impedir repetição de conjuntos de Eventos de teste e
 recalculando os três Perfis espectrais de estação e todas as codificações
 exclusivamente no ``train_pre_lof_df`` de cada split (zero vazamento).
@@ -68,10 +69,11 @@ from main import (
     _get_tuned_params,
     _resolve_suite_tuned_params,
     _train_regression_suite,
+    _variant_name_suffix,
     set_global_seeds,
 )
 from modeling import get_variant_preprocessor
-from psa_v2 import VARIANT_ID_TO_REP_MODE
+from psa_v2 import CANONICAL_SITE_VARIANT_IDS
 
 METRIC_COLUMNS: tuple[str, ...] = (
     "test_rmse",
@@ -111,9 +113,9 @@ def _validate_multisplit_args(
             f"'initial_seed' deve ser um inteiro >= 0; recebido {initial_seed!r}."
         )
     resolved_variants = (
-        list(VARIANT_ID_TO_REP_MODE.keys()) if variants is None else list(variants)
+        list(CANONICAL_SITE_VARIANT_IDS) if variants is None else list(variants)
     )
-    unknown = [v for v in resolved_variants if v not in VARIANT_ID_TO_REP_MODE]
+    unknown = [v for v in resolved_variants if v not in CANONICAL_SITE_VARIANT_IDS]
     if unknown:
         raise ValueError(
             f"Variante(s) desconhecida(s) em run_multisplit_validation: {', '.join(unknown)}."
@@ -175,8 +177,9 @@ def _train_single_split(
             continue
 
         preprocessor_variant = get_variant_preprocessor(spec)
+        suffix = _variant_name_suffix(variant_id)
         if train_fn is not None:
-            model_name = f"Surrogate with PSA {variant_id}"
+            model_name = f"Surrogate{suffix}"
             trained_pipelines[model_name] = train_fn(
                 df_train_clean,
                 df_test,
@@ -195,7 +198,7 @@ def _train_single_split(
             df_train_clean,
             df_test,
             preprocessor_variant,
-            name_suffix=f" with PSA {variant_id}",
+            name_suffix=suffix,
             rf_params=var_params["rf"],
             xgb_params=var_params["xgb"],
             dnn_params=var_params["dnn"],
@@ -251,7 +254,8 @@ def run_multisplit_validation(
         subsequentes utilizam ``initial_seed + (split_index - 1)``.
     variants:
         Lista opcional de ``variant_id`` avaliadas além do baseline (padrão:
-        todas as nove variantes canônicas de ``VARIANT_ID_TO_REP_MODE``).
+        todas as dez variantes canônicas de ``CANONICAL_SITE_VARIANT_IDS``,
+        incluindo ``soil_class``).
     results_dir:
         Diretório onde são gravados ``multisplit_validation_per_split.csv`` e
         ``multisplit_validation_summary.csv`` (padrão: ``config.RESULTS_DIR``).

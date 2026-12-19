@@ -1,4 +1,4 @@
-"""Geração de figuras exploratórias, espectrais, de clusterização e regressão (v6).
+"""Geração de figuras exploratórias, espectrais, de clusterização e regressão (v7).
 
 Objetivo
 --------
@@ -87,11 +87,13 @@ from evaluation import (
     load_pipelines,
     predict_linear_pga,
 )
-from main import set_global_seeds
+from main import REPORTED_SOIL_NAME_SUFFIX, set_global_seeds
 from psa_v2 import (
     CLUSTER_COL_TO_REP,
     PsaV2Bundle,
     SITE_ENCODING_MODES,
+    SOIL_CLASS_REPRESENTATION,
+    SOIL_CLASS_VARIANT_ID,
     V2_KMEANS_N_INIT,
     V2_PERIOD_RANGE,
     VARIANT_ID_TO_REP_MODE,
@@ -104,6 +106,14 @@ from psa_v2 import (
 warnings.filterwarnings("ignore", category=FutureWarning)
 
 FIGURES_DIR = os.path.join(config.RESULTS_DIR, "figures")
+
+_ENCODING_DISPLAY_LABELS: dict[str, str] = {
+    "baseline": "Baseline (No Site)",
+    SOIL_CLASS_VARIANT_ID: "Reported Soil",
+    "hard_kmeans": "Hard K-Means",
+    "kmeans_dist": "K-Means Dist",
+    "wpca": "wPCA",
+}
 
 
 def download_shapefiles() -> str:
@@ -633,10 +643,11 @@ def plot_encoding_comparison(
     *,
     figures_dir: str | Path = FIGURES_DIR,
 ) -> None:
-    """Gera Figuras 15 e 16 comparando Baseline, hard_kmeans, kmeans_dist e wpca.
+    """Gera Figuras 15 e 16 comparando Baseline, Reported Soil, Hard K-Means, K-Means Dist e wPCA.
 
     Requer em ``df_test`` as colunas ``peak_ground_acceleration``, ``seismic_id``
     e ``station_key``. Identifica a variante a partir de chaves no formato
+    ``"<Regressor> with reported soil_class"`` (``"Reported Soil"``) ou
     ``"<Regressor> with PSA <variant_id>"`` (com fallback para ``"other"`` se
     desconhecida), aplica ``predict_linear_pga`` com piso ``1e-12`` antes de
     ``np.log`` e grava ``fig_15_comparacao_codificacoes_log_rmse.png`` e
@@ -659,7 +670,11 @@ def plot_encoding_comparison(
 
     rows: list[dict[str, Any]] = []
     for model_name, pipeline in pipelines.items():
-        if " with PSA " in model_name:
+        if model_name.endswith(REPORTED_SOIL_NAME_SUFFIX):
+            regressor = model_name[: -len(REPORTED_SOIL_NAME_SUFFIX)]
+            rep = SOIL_CLASS_REPRESENTATION
+            encoding_mode = SOIL_CLASS_VARIANT_ID
+        elif " with PSA " in model_name:
             regressor, variant_id = model_name.split(" with PSA ", 1)
             rep, encoding_mode = VARIANT_ID_TO_REP_MODE.get(
                 variant_id, ("other", "other")
@@ -682,15 +697,18 @@ def plot_encoding_comparison(
                 "regressor": regressor,
                 "representation": rep,
                 "encoding_mode": encoding_mode,
+                "encoding_label": _ENCODING_DISPLAY_LABELS.get(
+                    encoding_mode, encoding_mode
+                ),
                 "test_log_rmse": log_rmse,
                 "phi_s2s": float(decomp["phi_s2s"]),
             }
         )
 
     df_metrics = pd.DataFrame(rows)
-    encoding_order = [
-        mode
-        for mode in ("baseline", *SITE_ENCODING_MODES)
+    encoding_label_order = [
+        _ENCODING_DISPLAY_LABELS.get(mode, mode)
+        for mode in ("baseline", SOIL_CLASS_VARIANT_ID, *SITE_ENCODING_MODES)
         if mode in set(df_metrics["encoding_mode"])
     ]
 
@@ -713,8 +731,8 @@ def plot_encoding_comparison(
             data=df_metrics,
             x="regressor",
             y=metric_col,
-            hue="encoding_mode",
-            hue_order=encoding_order,
+            hue="encoding_label",
+            hue_order=encoding_label_order,
             errorbar=None,
             ax=ax,
         )

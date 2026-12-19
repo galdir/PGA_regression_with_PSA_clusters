@@ -66,9 +66,9 @@ O script deverá conter funções modulares para gerar exatamente as seguintes v
   * **Descrição:** Gráfico de barras demonstrando o impacto direto do cluster na previsão de PGA utilizando `evaluation.predict_linear_pga` sobre o pipeline `Random Forest with PSA clusters_spectral_horiz_means` (eliminando dupla exponencial em `TransformedTargetRegressor` e normalizando escala para `Deep Neural Network*`).
   * **Detalhes:** PGA previsto para cada agrupamento de *média de espectros horizontais* (`0..K-1`, respeitando `OPTIMAL_K_VALUES['spectral_horiz_means']`) mantendo todas as outras variáveis constantes para um mesmo evento simulado.
 * **Figura 15: Comparação de Codificações — `test_log_rmse` (`fig_15_comparacao_codificacoes_log_rmse.png`)**
-  * **Descrição:** Gráfico comparativo gerado pelo handler `"encoding_comparison"` (quando `load_models=True` e há pipelines carregados) comparando Baseline, `hard_kmeans`, `kmeans_dist` e `wpca` em `test_log_rmse`.
+  * **Descrição:** Gráfico comparativo gerado pelo handler `"encoding_comparison"` (quando `load_models=True` e há pipelines carregados) comparando `Baseline (No Site)`, `Reported Soil` (`soil_class`), `Hard K-Means`, `K-Means Dist` e `wPCA` em `test_log_rmse`.
 * **Figura 16: Comparação de Codificações — Variabilidade $\phi_{S2S}$ (`fig_16_comparacao_codificacoes_phi_s2s.png`)**
-  * **Descrição:** Gráfico comparativo gerado pelo handler `"encoding_comparison"` comparando Baseline, `hard_kmeans`, `kmeans_dist` e `wpca` quanto à redução de $\phi_{S2S}$ via `compute_residual_decomposition`.
+  * **Descrição:** Gráfico comparativo gerado pelo handler `"encoding_comparison"` comparando `Baseline (No Site)`, `Reported Soil` (`soil_class`), `Hard K-Means`, `K-Means Dist` e `wPCA` quanto à redução de $\phi_{S2S}$ via `compute_residual_decomposition`.
 
 ## 5. Estrutura Proposta do Script
 * `plot_eda_figures()`: Agrupa funções para as Figuras 1 a 3.

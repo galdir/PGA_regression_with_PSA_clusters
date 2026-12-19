@@ -1,0 +1,15 @@
+{
+    "objective_metric": "neg_log_rmse",
+    "best_score_neg_log_rmse": -0.8320058570453588,
+    "best_params": {
+        "n_estimators": 679,
+        "learning_rate": 0.020404543017383682,
+        "max_depth": 2,
+        "subsample": 0.8634272048774941,
+        "colsample_bytree": 0.9248219246635434,
+        "min_child_weight": 1,
+        "gamma": 0.013974125667548624,
+        "reg_alpha": 0.0034231073688412534,
+        "reg_lambda": 0.012444482263547363
+    }
+}

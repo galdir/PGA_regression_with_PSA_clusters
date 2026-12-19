@@ -13,6 +13,9 @@
 * `log_depth` (`np.log(depth)`)
 * `source_off_shore`
 
+**Baseline de Classe de solo reportada (`soil_class`, isolado — sem combinar com PSA):**
+* `soil_class` (categórica via `OneHotEncoder`): 4 macroclasses consolidadas por Chave da estação pré-split (`rock`, `stiff_transition`, `soft_alluvial`, `unclassified_or_generic`) auditadas em `soil_class_station_audit.csv`.
+
 **Codificações espectrais de estação (3 perfis ativos × 3 modos = 9 variantes):**
 * Avaliadas individualmente em pipelines separados contra o baseline sem PSA:
   * `hard_kmeans` (categórica via `OneHotEncoder`): `clusters_spectral_coefs` (K=4), `clusters_spectral_means` (K=4), `clusters_spectral_horiz_means` (K=3).
@@ -58,5 +61,5 @@ Métricas acompanhadas para o conjunto de testes (exigindo valores finitos e est
 * **Log RMSE (`test_log_rmse`)**: RMSE em logaritmo natural `log(PGA)`.
 * **Log R² (`log_r2`)**: Coeficiente de Determinação em logaritmo natural `log(PGA)`.
 * **Decomposição sequencial empírica de resíduos (`compute_residual_decomposition`)**: $\sigma_{\text{total}}$, $\mu$, $\tau$ (entre-eventos), $\phi_{S2S}$ (entre-estações) e $\phi_{SS}$ (intra-sítio) em $\ln(\text{PGA})$.
-* **Block bootstrap pareado (`compute_paired_block_bootstrap`)**: Comparação pareada por `seismic_id` contra o baseline sem PSA (`paired_block_bootstrap.csv`) com intervalos de confiança e p-valores empíricos em $\Delta\text{log-RMSE}$ e $\Delta\text{lin-RMSE}$.
-* **Validação multi-split (`run_multisplit.py`)**: Avaliação em 5 partições MILP distintas (`known_stations_mw_stratified_v3`) com recálculo independente de perfis e codificações por split (`multisplit_validation_per_split.csv`, `multisplit_validation_summary.csv`).
+* **Block bootstrap pareado (`compute_paired_block_bootstrap`)**: Comparação pareada por `seismic_id` em `paired_block_bootstrap.csv` cobrindo tanto `soil_class` e as 9 variantes PSA contra o baseline `none` quanto as 9 variantes PSA diretamente contra `soil_class`, com intervalos de confiança e p-valores empíricos em $\Delta\text{log-RMSE}$ e $\Delta\text{lin-RMSE}$.
+* **Validação multi-split (`run_multisplit.py`)**: Avaliação em 5 partições MILP distintas (`known_stations_mw_stratified_v3`) incluindo `soil_class` e as 9 variantes PSA, com recálculo independente de perfis e codificações por split (`multisplit_validation_per_split.csv`, `multisplit_validation_summary.csv`).
