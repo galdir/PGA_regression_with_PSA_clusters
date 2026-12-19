@@ -50,7 +50,7 @@ V2_PERIOD_WEIGHTING = "sqrt_delta_log_period"
 V2_SCALING_POLICY = "none"
 WPCA_N_COMPONENTS_POLICY = "match_optimal_k"
 WPCA_SIGN_POLICY = "max_abs_loading_positive"
-EXPERIMENT_CONTEXT_SCHEMA_VERSION = "psa_v2_experiment_context_v6"
+EXPERIMENT_CONTEXT_SCHEMA_VERSION = "psa_v2_experiment_context_v7"
 EXPERIMENT_CONTEXT_FILENAME = "experiment_context.json"
 
 REP_PROFILE_METHODS: dict[str, str] = {
@@ -84,6 +84,10 @@ VARIANT_ID_TO_REP_MODE: dict[str, tuple[str, str]] = {
 SOIL_CLASS_VARIANT_ID = "soil_class"
 SOIL_CLASS_REPRESENTATION = "reported_soil"
 REPORTED_SOIL_TAXONOMY_VERSION = "reported_soil_4class_v1"
+REPORTED_SOIL_CONSOLIDATION_POLICY = "pre_split_station_monotonic_v1"
+REPORTED_SOIL_MISSING_VALUE_POLICY = (
+    "tolerate_as_header_omission_map_to_unclassified_or_generic"
+)
 REPORTED_SOIL_MACROCLASSES: tuple[str, ...] = (
     "rock",
     "stiff_transition",
@@ -2257,8 +2261,81 @@ class ExperimentContext:
     support_counts: pd.DataFrame
     cluster_maps: dict[str, dict[str, int]]
     site_encoding_specs: dict[str, SiteEncodingSpec]
-    site_encoding_maps: dict[str, dict[str, int | list[float]]]
+    site_encoding_maps: dict[str, dict[str, int | list[float] | str]]
     wpca_explained_variance: dict[str, list[float]] | None = None
+    reported_soil_policy: dict[str, Any] | None = None
+
+
+def build_reported_soil_policy() -> dict[str, Any]:
+    """Constrói a política canônica ``reported_soil_policy`` persistida no contrato ``v7``."""
+    return {
+        "taxonomy_version": REPORTED_SOIL_TAXONOMY_VERSION,
+        "macroclasses": list(REPORTED_SOIL_MACROCLASSES),
+        "explicit_unknown_labels": sorted(REPORTED_SOIL_EXPLICIT_UNKNOWN_LABELS),
+        "mapping": {
+            key: REPORTED_SOIL_TYPE_TO_CLASS[key]
+            for key in sorted(REPORTED_SOIL_TYPE_TO_CLASS.keys())
+        },
+        "consolidation_policy": REPORTED_SOIL_CONSOLIDATION_POLICY,
+        "missing_value_policy": REPORTED_SOIL_MISSING_VALUE_POLICY,
+        "sort_keys": ["date", "time", "record_id"],
+        "monotonic_transition_required": True,
+        "unique_valid_macroclass_required": True,
+    }
+
+
+def _validate_reported_soil_policy(
+    policy: Any,
+    *,
+    source_name: str = "contexto de experimento",
+) -> dict[str, Any]:
+    """Valida a integridade canônica de ``reported_soil_policy`` no contrato ``v7``."""
+    if not isinstance(policy, dict):
+        raise ValueError(
+            f"Campo 'reported_soil_policy' inválido em '{source_name}': esperado objeto JSON."
+        )
+    expected = build_reported_soil_policy()
+    missing_keys = sorted(set(expected.keys()) - set(policy.keys()))
+    if missing_keys:
+        raise ValueError(
+            f"Campo 'reported_soil_policy' incompleto em '{source_name}'; "
+            f"campos ausentes: {missing_keys}."
+        )
+    extra_keys = sorted(set(policy.keys()) - set(expected.keys()))
+    if extra_keys:
+        raise ValueError(
+            f"Campo 'reported_soil_policy' contém chaves inesperadas em '{source_name}': "
+            f"{extra_keys}."
+        )
+    for field_name in (
+        "taxonomy_version",
+        "macroclasses",
+        "explicit_unknown_labels",
+        "mapping",
+        "consolidation_policy",
+        "missing_value_policy",
+        "sort_keys",
+    ):
+        if policy.get(field_name) != expected[field_name]:
+            raise ValueError(
+                f"Campo 'reported_soil_policy.{field_name}' incompatível em '{source_name}': "
+                f"{policy.get(field_name)!r} (esperado {expected[field_name]!r})."
+            )
+    for bool_field in (
+        "monotonic_transition_required",
+        "unique_valid_macroclass_required",
+    ):
+        val = _require_strict_bool(
+            policy.get(bool_field),
+            field_name=f"reported_soil_policy.{bool_field}",
+            source_name=source_name,
+        )
+        if val is not True:
+            raise ValueError(
+                f"Campo 'reported_soil_policy.{bool_field}' deve ser estritamente True "
+                f"em '{source_name}' (recebido {val!r})."
+            )
+    return expected
 
 
 def _validate_feature_list(
@@ -2302,7 +2379,7 @@ def _build_site_encodings_payload(
     *,
     site_encoding_policy: dict[str, Any],
     site_encoding_specs: dict[str, SiteEncodingSpec],
-    site_encoding_maps: dict[str, dict[str, int | list[float]]],
+    site_encoding_maps: dict[str, dict[str, int | list[float] | str]],
     wpca_explained_variance: dict[str, list[float]] | None,
 ) -> dict[str, Any]:
     """Serializa ``site_encoding_specs``, mapas e ``wpca_explained_variance`` para JSON/hash."""
@@ -2311,22 +2388,29 @@ def _build_site_encodings_payload(
     for vid in sorted(site_encoding_specs.keys()):
         spec = site_encoding_specs[vid]
         raw_map = site_encoding_maps[vid]
-        if spec.is_categorical:
-            clean_map: dict[str, int | list[float]] = {
+        if spec.encoding_mode == SOIL_CLASS_VARIANT_ID:
+            clean_map: dict[str, int | list[float] | str] = {
+                str(st): str(lbl) for st, lbl in sorted(raw_map.items())
+            }
+            k_entry: int | None = None
+        elif spec.is_categorical:
+            clean_map = {
                 str(st): int(lbl) for st, lbl in sorted(raw_map.items())
             }
+            k_entry = int(k_values[spec.representation])
         else:
             clean_map = {
                 str(st): [float(x) for x in vec]
                 for st, vec in sorted(raw_map.items())
             }
+            k_entry = int(k_values[spec.representation])
         variants_payload[vid] = {
             "variant_id": spec.variant_id,
             "encoding_mode": spec.encoding_mode,
             "representation": spec.representation,
             "feature_cols": list(spec.feature_cols),
             "is_categorical": bool(spec.is_categorical),
-            "k": int(k_values[spec.representation]),
+            "k": k_entry,
             "map": clean_map,
         }
     wpca_payload = (
@@ -2352,6 +2436,7 @@ def _compute_context_hash(
     model_num_features: list[str],
     outlier_features: list[str],
     site_encoding_policy: dict[str, Any],
+    reported_soil_policy: dict[str, Any],
     input_hashes: dict[str, str],
     config_payload: dict[str, Any],
     period_grid: list[float],
@@ -2369,6 +2454,7 @@ def _compute_context_hash(
         "model_num_features": list(model_num_features),
         "outlier_features": list(outlier_features),
         "site_encoding_policy": site_encoding_policy,
+        "reported_soil_policy": reported_soil_policy,
         "input_hashes": dict(sorted(input_hashes.items())),
         "config": config_payload,
         "period_grid": [float(p) for p in period_grid],
@@ -2893,11 +2979,12 @@ def _validate_site_encodings_coherence(
     profiles: dict[str, pd.DataFrame],
     support_counts: pd.DataFrame,
     site_encoding_specs: dict[str, SiteEncodingSpec],
-    site_encoding_maps: dict[str, dict[str, int | list[float]]],
+    site_encoding_maps: dict[str, dict[str, int | list[float] | str]],
     wpca_explained_variance: dict[str, list[float]] | None,
+    raw_site_encodings_variants: dict[str, Any] | None = None,
     source_name: str = "contexto de experimento",
 ) -> None:
-    """Valida coerência interna entre ``site_encoding_policy``, perfis, variantes, mapas e wPCA."""
+    """Valida coerência interna entre ``site_encoding_policy``, perfis, variantes, mapas, solo e wPCA."""
     active_reps = policy["active_representations"]
     encoding_modes = policy["encoding_modes"]
     k_values = policy["k_values"]
@@ -2933,17 +3020,50 @@ def _validate_site_encodings_coherence(
             spec = build_site_encoding_spec(rep, mode, k_values[rep])
             expected_specs[spec.variant_id] = spec
 
-    if set(site_encoding_specs.keys()) != set(expected_specs.keys()):
+    has_soil_class = SOIL_CLASS_VARIANT_ID in site_encoding_specs
+    spectral_spec_keys = set(site_encoding_specs.keys()) - {SOIL_CLASS_VARIANT_ID}
+    if spectral_spec_keys != set(expected_specs.keys()):
         raise ValueError(
             f"Variantes em 'site_encodings' ({sorted(site_encoding_specs.keys())}) "
             f"divergem das variantes esperadas pela política ({sorted(expected_specs.keys())}) "
             f"em '{source_name}'."
         )
-    if set(site_encoding_maps.keys()) != set(expected_specs.keys()):
+    if set(site_encoding_maps.keys()) != set(site_encoding_specs.keys()):
         raise ValueError(
             f"Mapas em 'site_encodings' ({sorted(site_encoding_maps.keys())}) "
-            f"divergem das variantes esperadas ({sorted(expected_specs.keys())}) em '{source_name}'."
+            f"divergem das variantes esperadas ({sorted(site_encoding_specs.keys())}) em '{source_name}'."
         )
+
+    if has_soil_class:
+        actual_soil_spec = site_encoding_specs[SOIL_CLASS_VARIANT_ID]
+        if actual_soil_spec != SOIL_CLASS_SPEC:
+            raise ValueError(
+                f"Especificação da variante '{SOIL_CLASS_VARIANT_ID}' incoerente em '{source_name}': "
+                f"{actual_soil_spec!r} vs {SOIL_CLASS_SPEC!r}."
+            )
+        if raw_site_encodings_variants is not None:
+            raw_soil_entry = raw_site_encodings_variants.get(SOIL_CLASS_VARIANT_ID)
+            if isinstance(raw_soil_entry, dict) and (
+                "k" not in raw_soil_entry or raw_soil_entry["k"] is not None
+            ):
+                raise ValueError(
+                    f"Campo 'site_encodings.variants.{SOIL_CLASS_VARIANT_ID}.k' deve estar "
+                    f"presente e ser None em '{source_name}' "
+                    f"(recebido {raw_soil_entry.get('k', '<ausente>')!r})."
+                )
+        soil_map = site_encoding_maps[SOIL_CLASS_VARIANT_ID]
+        if not isinstance(soil_map, dict) or set(soil_map.keys()) != expected_stations:
+            raise ValueError(
+                f"Estações do mapa '{SOIL_CLASS_VARIANT_ID}' em 'site_encodings' divergem de "
+                f"'support_counts' em '{source_name}'."
+            )
+        valid_macroclasses = set(REPORTED_SOIL_MACROCLASSES)
+        for st, lbl in soil_map.items():
+            if not isinstance(lbl, str) or lbl not in valid_macroclasses:
+                raise ValueError(
+                    f"Macroclasse inválida em 'site_encodings' para '{SOIL_CLASS_VARIANT_ID}'[{st!r}] "
+                    f"em '{source_name}': {lbl!r} (esperado uma de {sorted(valid_macroclasses)})."
+                )
 
     for vid, expected_spec in expected_specs.items():
         actual_spec = site_encoding_specs[vid]
@@ -3130,8 +3250,9 @@ def _validate_context_compatibility(
     context: ExperimentContext,
     *,
     source_name: str = "contexto de experimento",
+    raw_site_encodings_variants: dict[str, Any] | None = None,
 ) -> None:
-    """Garante que um ``ExperimentContext`` em memória pertence ao protocolo v6 vigente."""
+    """Garante que um ``ExperimentContext`` em memória pertence ao protocolo v7 vigente."""
     if context.schema_version != EXPERIMENT_CONTEXT_SCHEMA_VERSION:
         raise ValueError(
             f"Versão de esquema incompatível no contexto: {context.schema_version!r} "
@@ -3158,6 +3279,10 @@ def _validate_context_compatibility(
         context.site_encoding_policy,
         source_name=source_name,
     )
+    _validate_reported_soil_policy(
+        context.reported_soil_policy,
+        source_name=source_name,
+    )
     _validate_representations_metadata(
         context.representations,
         source_name=source_name,
@@ -3170,6 +3295,7 @@ def _validate_context_compatibility(
         site_encoding_specs=context.site_encoding_specs,
         site_encoding_maps=context.site_encoding_maps,
         wpca_explained_variance=context.wpca_explained_variance,
+        raw_site_encodings_variants=raw_site_encodings_variants,
         source_name=source_name,
     )
     _validate_split_protocol_payload(
@@ -3256,6 +3382,7 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
             k_values=clustering_diag["k_values"],
         )
     )
+    reported_soil_policy = _validate_reported_soil_policy(build_reported_soil_policy())
 
     representations_payload: dict[str, dict[str, Any]] = {}
     for rep in site_encoding_policy["active_representations"]:
@@ -3302,14 +3429,14 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         if "cluster_map" in representations_payload[rep]
     }
     specs_copy = dict(prepared.site_encoding_specs)
-    maps_copy: dict[str, dict[str, int | list[float]]] = {
-        vid: (
-            {str(st): int(lbl) for st, lbl in m.items()}
-            if specs_copy[vid].is_categorical
-            else {str(st): [float(x) for x in vec] for st, vec in m.items()}
-        )
-        for vid, m in prepared.site_encoding_maps.items()
-    }
+    maps_copy: dict[str, dict[str, int | list[float] | str]] = {}
+    for vid, m in prepared.site_encoding_maps.items():
+        if specs_copy[vid].encoding_mode == SOIL_CLASS_VARIANT_ID:
+            maps_copy[vid] = {str(st): str(lbl) for st, lbl in m.items()}
+        elif specs_copy[vid].is_categorical:
+            maps_copy[vid] = {str(st): int(lbl) for st, lbl in m.items()}
+        else:
+            maps_copy[vid] = {str(st): [float(x) for x in vec] for st, vec in m.items()}
     wpca_evr_copy = (
         {
             str(rep): [float(v) for v in vals]
@@ -3342,6 +3469,7 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         model_num_features=model_num_features,
         outlier_features=outlier_features,
         site_encoding_policy=site_encoding_policy,
+        reported_soil_policy=reported_soil_policy,
         input_hashes=input_hashes,
         config_payload=config_payload,
         period_grid=period_grid,
@@ -3373,6 +3501,7 @@ def build_experiment_context(prepared: PreparedData) -> ExperimentContext:
         site_encoding_specs=specs_copy,
         site_encoding_maps=maps_copy,
         wpca_explained_variance=wpca_evr_copy,
+        reported_soil_policy=reported_soil_policy,
     )
 
 
@@ -3382,13 +3511,14 @@ def save_experiment_context(
 ) -> ExperimentContext:
     """Persiste o contexto de atributos do experimento em ``output_dir``.
 
-    Grava ``experiment_context.json`` (esquema ``psa_v2_experiment_context_v6``),
+    Grava ``experiment_context.json`` (esquema ``psa_v2_experiment_context_v7``),
     ``support_counts.csv`` e um arquivo ``profile_<representacao>.csv`` apenas
     para os perfis ativos, retornando o ``ExperimentContext`` persistido.
     """
     if isinstance(source, ExperimentContext):
         ctx = source
         _validate_context_compatibility(ctx)
+        assert ctx.reported_soil_policy is not None
         site_encodings_payload = _build_site_encodings_payload(
             site_encoding_policy=ctx.site_encoding_policy,
             site_encoding_specs=ctx.site_encoding_specs,
@@ -3402,6 +3532,7 @@ def save_experiment_context(
             model_num_features=ctx.model_num_features,
             outlier_features=ctx.outlier_features,
             site_encoding_policy=ctx.site_encoding_policy,
+            reported_soil_policy=ctx.reported_soil_policy,
             input_hashes=ctx.input_hashes,
             config_payload=ctx.config,
             period_grid=ctx.period_grid,
@@ -3448,6 +3579,7 @@ def save_experiment_context(
         "model_num_features": list(ctx.model_num_features),
         "outlier_features": list(ctx.outlier_features),
         "site_encoding_policy": ctx.site_encoding_policy,
+        "reported_soil_policy": ctx.reported_soil_policy,
         "input_hashes": ctx.input_hashes,
         "config": ctx.config,
         "period_grid": ctx.period_grid,
@@ -3483,7 +3615,7 @@ def _parse_site_encodings_block(
     source_name: str,
 ) -> tuple[
     dict[str, SiteEncodingSpec],
-    dict[str, dict[str, int | list[float]]],
+    dict[str, dict[str, int | list[float] | str]],
     dict[str, list[float]] | None,
 ]:
     if not isinstance(raw_block, dict):
@@ -3495,7 +3627,7 @@ def _parse_site_encodings_block(
             f"Campo 'site_encodings.variants' ausente ou inválido em '{source_name}'."
         )
     specs: dict[str, SiteEncodingSpec] = {}
-    maps: dict[str, dict[str, int | list[float]]] = {}
+    maps: dict[str, dict[str, int | list[float] | str]] = {}
     for vid, entry in raw_block["variants"].items():
         if not isinstance(entry, dict):
             raise ValueError(
@@ -3563,13 +3695,13 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("Manifesto de contexto inválido: esperado objeto JSON.")
-    # Precedência: rejeita primeiro test_event_count e versões incompatíveis (v1-v5) antes do hash.
+    # Precedência: rejeita primeiro test_event_count e versões incompatíveis (v1-v6) antes do hash.
     _reject_removed_test_event_count(payload.get("config"), payload.get("split"))
     if payload.get("schema_version") != EXPERIMENT_CONTEXT_SCHEMA_VERSION:
         raise ValueError(
             f"Versão de esquema incompatível no contexto: {payload.get('schema_version')!r} "
             f"(esperado {EXPERIMENT_CONTEXT_SCHEMA_VERSION!r} para o protocolo "
-            f"'{SPLIT_PROTOCOL_ID}'). Contextos anteriores (v1-v5) não são migrados "
+            f"'{SPLIT_PROTOCOL_ID}'). Contextos anteriores (v1-v6) não são migrados "
             "silenciosamente; gere um novo contexto com prepare_data(use_v2=True) "
             "e re-treine os modelos vinculados."
         )
@@ -3582,6 +3714,7 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         "model_num_features",
         "outlier_features",
         "site_encoding_policy",
+        "reported_soil_policy",
         "input_hashes",
         "config",
         "period_grid",
@@ -3610,6 +3743,7 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
     config_payload = dict(payload["config"])
     split_payload = dict(payload["split"])
     site_encoding_policy_payload = payload["site_encoding_policy"]
+    reported_soil_policy_payload = payload["reported_soil_policy"]
 
     support_counts = _read_period_matrix_csv(
         base_dir / "support_counts.csv", is_int=True
@@ -3657,6 +3791,7 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         model_num_features=model_num_features,
         outlier_features=outlier_features,
         site_encoding_policy=site_encoding_policy_payload,
+        reported_soil_policy=reported_soil_policy_payload,
         input_hashes={str(k): str(v) for k, v in payload["input_hashes"].items()},
         config_payload=dict(payload["config"]),
         period_grid=[float(p) for p in payload["period_grid"]],
@@ -3696,8 +3831,17 @@ def load_experiment_context(context_dir: str | Path) -> ExperimentContext:
         site_encoding_specs=site_encoding_specs,
         site_encoding_maps=site_encoding_maps,
         wpca_explained_variance=wpca_explained_variance,
+        reported_soil_policy=(
+            dict(reported_soil_policy_payload)
+            if isinstance(reported_soil_policy_payload, dict)
+            else reported_soil_policy_payload
+        ),
     )
-    _validate_context_compatibility(ctx, source_name=str(manifest_path))
+    _validate_context_compatibility(
+        ctx,
+        source_name=str(manifest_path),
+        raw_site_encodings_variants=payload["site_encodings"].get("variants"),
+    )
     return ctx
 
 
@@ -3789,24 +3933,24 @@ def assign_site_encodings_from_context(
     context: ExperimentContext,
     variants: str | Sequence[str] = "all",
 ) -> pd.DataFrame:
-    """Atribui Codificações espectrais a partir de ``ExperimentContext`` sem exigir PSA.
+    """Atribui codificações de sítio (PSA e/ou ``soil_class``) sem exigir PSA.
 
     Parâmetros
     ----------
     df:
         DataFrame contendo a coluna ``station_key``.
     context:
-        Contexto experimental ``v6`` validado.
+        Contexto experimental ``v7`` validado.
     variants:
-        ``"all"``, um único ``variant_id``, um ``encoding_mode``
-        (``"hard_kmeans"``, ``"kmeans_dist"`` ou ``"wpca"``) ou uma sequência de
-        ``variant_id``.
+        ``"all"``, um único ``variant_id`` (incluindo ``"soil_class"``), um
+        ``encoding_mode`` (``"hard_kmeans"``, ``"kmeans_dist"`` ou ``"wpca"``)
+        ou uma sequência de ``variant_id``.
 
     Retorno
     -------
     pd.DataFrame
-        Cópia de ``df`` com colunas ``int`` (``hard_kmeans``) e ``float64``
-        (``kmeans_dist`` e ``wpca``).
+        Cópia de ``df`` com colunas ``str`` (``soil_class``), ``int``
+        (``hard_kmeans``) e ``float64`` (``kmeans_dist`` e ``wpca``).
     """
     _validate_context_compatibility(context)
     if "station_key" not in df.columns:
@@ -3897,7 +4041,7 @@ def assign_clusters_from_context(
     return out
 
 
-MODEL_BINDING_SCHEMA_VERSION = "psa_v2_model_binding_v6"
+MODEL_BINDING_SCHEMA_VERSION = "psa_v2_model_binding_v7"
 
 
 def _build_split_protocol_binding(context: ExperimentContext) -> dict[str, Any]:
@@ -3923,7 +4067,7 @@ def validate_binding_structure(
     *,
     source_name: str = "vínculo de modelo",
 ) -> None:
-    """Valida estrutura e versão de contrato de um vínculo ``.meta.json`` (``v6``).
+    """Valida estrutura e versão de contrato de um vínculo ``.meta.json`` (``v7``).
 
     Parâmetros
     ----------
@@ -3936,7 +4080,7 @@ def validate_binding_structure(
     --------
     ValueError
         Levantada quando o vínculo não é um objeto JSON, usa versão de contrato
-        incompatível (``v1``–``v5``), contém a chave removida ``test_event_count``
+        incompatível (``v1``–``v6``), contém a chave removida ``test_event_count``
         ou omite/corrompe campos obrigatórios (``site_encoding_policy``,
         ``variant_id``, ``variant_binding`` ou ``split_protocol``).
     """
@@ -3955,7 +4099,7 @@ def validate_binding_structure(
             f"Versão de vínculo incompatível em '{source_name}': "
             f"{binding.get('binding_schema_version')!r} (esperado "
             f"{MODEL_BINDING_SCHEMA_VERSION!r} para o protocolo '{SPLIT_PROTOCOL_ID}'). "
-            "Modelos de protocolos anteriores (v1-v5) não são compatíveis; regenere o "
+            "Modelos de protocolos anteriores (v1-v6) não são compatíveis; regenere o "
             "contexto com prepare_data(use_v2=True) e re-treine os modelos vinculados."
         )
 
@@ -4022,73 +4166,112 @@ def validate_binding_structure(
                 f"Campo 'variant_binding' incompleto em '{source_name}'; "
                 f"campos ausentes: {missing_vb}."
             )
-        rep = variant_binding.get("representation")
-        if isinstance(rep, str):
-            _reject_removed_representation(rep)
-        if rep not in REP_PROFILE_METHODS:
-            raise ValueError(
-                f"Representação desconhecida em 'variant_binding' de '{source_name}': {rep!r}."
-            )
-        mode = variant_binding.get("encoding_mode")
-        if mode not in SITE_ENCODING_MODES:
-            raise ValueError(
-                f"Modo desconhecido em 'variant_binding' de '{source_name}': {mode!r}."
-            )
         if variant_binding.get("variant_id") != bound_variant_id:
             raise ValueError(
                 f"Divergência entre 'variant_id' ({bound_variant_id!r}) e "
                 f"'variant_binding.variant_id' ({variant_binding.get('variant_id')!r}) "
                 f"em '{source_name}'."
             )
-        k_val = variant_binding.get("k")
-        if isinstance(k_val, bool) or not isinstance(k_val, int) or k_val < 1:
-            raise ValueError(
-                f"Campo 'variant_binding.k' inválido em '{source_name}': {k_val!r}."
+        if bound_variant_id == SOIL_CLASS_VARIANT_ID:
+            if variant_binding.get("encoding_mode") != SOIL_CLASS_SPEC.encoding_mode:
+                raise ValueError(
+                    f"Modo inválido em 'variant_binding' para '{SOIL_CLASS_VARIANT_ID}' "
+                    f"em '{source_name}': {variant_binding.get('encoding_mode')!r}."
+                )
+            if variant_binding.get("representation") != SOIL_CLASS_SPEC.representation:
+                raise ValueError(
+                    f"Representação inválida em 'variant_binding' para '{SOIL_CLASS_VARIANT_ID}' "
+                    f"em '{source_name}': {variant_binding.get('representation')!r}."
+                )
+            raw_cols = variant_binding.get("feature_cols")
+            if not isinstance(raw_cols, list) or tuple(raw_cols) != SOIL_CLASS_SPEC.feature_cols:
+                raise ValueError(
+                    f"Campo 'variant_binding.feature_cols' incompatível em '{source_name}': "
+                    f"{raw_cols!r} (esperado {list(SOIL_CLASS_SPEC.feature_cols)!r})."
+                )
+            is_cat = _require_strict_bool(
+                variant_binding.get("is_categorical"),
+                field_name="variant_binding.is_categorical",
+                source_name=source_name,
             )
-        expected_spec = build_site_encoding_spec(str(rep), str(mode), int(k_val))
-        if bound_variant_id != expected_spec.variant_id:
-            raise ValueError(
-                f"Divergência entre 'variant_id' ({bound_variant_id!r}) e "
-                f"identificador canônico esperado ({expected_spec.variant_id!r}) em '{source_name}'."
+            if is_cat is not True:
+                raise ValueError(
+                    f"Campo 'variant_binding.is_categorical' incompatível em '{source_name}': "
+                    f"{is_cat!r} (esperado True)."
+                )
+            if variant_binding.get("k") is not None:
+                raise ValueError(
+                    f"Campo 'variant_binding.k' deve ser None para '{SOIL_CLASS_VARIANT_ID}' "
+                    f"em '{source_name}' (recebido {variant_binding.get('k')!r})."
+                )
+            if variant_binding.get("profile_method") != REPORTED_SOIL_TAXONOMY_VERSION:
+                raise ValueError(
+                    f"Campo 'variant_binding.profile_method' incompatível em '{source_name}': "
+                    f"{variant_binding.get('profile_method')!r} "
+                    f"(esperado {REPORTED_SOIL_TAXONOMY_VERSION!r})."
+                )
+        else:
+            rep = variant_binding.get("representation")
+            if isinstance(rep, str):
+                _reject_removed_representation(rep)
+            if rep not in REP_PROFILE_METHODS:
+                raise ValueError(
+                    f"Representação desconhecida em 'variant_binding' de '{source_name}': {rep!r}."
+                )
+            mode = variant_binding.get("encoding_mode")
+            if mode not in SITE_ENCODING_MODES:
+                raise ValueError(
+                    f"Modo desconhecido em 'variant_binding' de '{source_name}': {mode!r}."
+                )
+            k_val = variant_binding.get("k")
+            if isinstance(k_val, bool) or not isinstance(k_val, int) or k_val < 1:
+                raise ValueError(
+                    f"Campo 'variant_binding.k' inválido em '{source_name}': {k_val!r}."
+                )
+            expected_spec = build_site_encoding_spec(str(rep), str(mode), int(k_val))
+            if bound_variant_id != expected_spec.variant_id:
+                raise ValueError(
+                    f"Divergência entre 'variant_id' ({bound_variant_id!r}) e "
+                    f"identificador canônico esperado ({expected_spec.variant_id!r}) em '{source_name}'."
+                )
+            raw_cols = variant_binding.get("feature_cols")
+            if not isinstance(raw_cols, list) or tuple(raw_cols) != expected_spec.feature_cols:
+                raise ValueError(
+                    f"Campo 'variant_binding.feature_cols' incompatível em '{source_name}': "
+                    f"{raw_cols!r} (esperado {list(expected_spec.feature_cols)!r})."
+                )
+            is_cat = _require_strict_bool(
+                variant_binding.get("is_categorical"),
+                field_name="variant_binding.is_categorical",
+                source_name=source_name,
             )
-        raw_cols = variant_binding.get("feature_cols")
-        if not isinstance(raw_cols, list) or tuple(raw_cols) != expected_spec.feature_cols:
-            raise ValueError(
-                f"Campo 'variant_binding.feature_cols' incompatível em '{source_name}': "
-                f"{raw_cols!r} (esperado {list(expected_spec.feature_cols)!r})."
-            )
-        is_cat = _require_strict_bool(
-            variant_binding.get("is_categorical"),
-            field_name="variant_binding.is_categorical",
-            source_name=source_name,
-        )
-        if is_cat is not expected_spec.is_categorical:
-            raise ValueError(
-                f"Campo 'variant_binding.is_categorical' incompatível em '{source_name}': "
-                f"{is_cat!r} (esperado {expected_spec.is_categorical!r})."
-            )
-        expected_method = REP_PROFILE_METHODS[str(rep)]
-        if variant_binding.get("profile_method") != expected_method:
-            raise ValueError(
-                f"Campo 'variant_binding.profile_method' incompatível em '{source_name}': "
-                f"{variant_binding.get('profile_method')!r} (esperado {expected_method!r})."
-            )
-        if rep not in validated_policy["active_representations"]:
-            raise ValueError(
-                f"Representação '{rep}' em 'variant_binding' não está ativa em "
-                f"'site_encoding_policy.active_representations' de '{source_name}'."
-            )
-        if mode not in validated_policy["encoding_modes"]:
-            raise ValueError(
-                f"Modo '{mode}' em 'variant_binding' não está ativo em "
-                f"'site_encoding_policy.encoding_modes' de '{source_name}'."
-            )
-        if int(k_val) != int(validated_policy["k_values"][str(rep)]):
-            raise ValueError(
-                f"K em 'variant_binding' ({k_val}) diverge de "
-                f"'site_encoding_policy.k_values[{rep!r}]' ({validated_policy['k_values'][str(rep)]}) "
-                f"em '{source_name}'."
-            )
+            if is_cat is not expected_spec.is_categorical:
+                raise ValueError(
+                    f"Campo 'variant_binding.is_categorical' incompatível em '{source_name}': "
+                    f"{is_cat!r} (esperado {expected_spec.is_categorical!r})."
+                )
+            expected_method = REP_PROFILE_METHODS[str(rep)]
+            if variant_binding.get("profile_method") != expected_method:
+                raise ValueError(
+                    f"Campo 'variant_binding.profile_method' incompatível em '{source_name}': "
+                    f"{variant_binding.get('profile_method')!r} (esperado {expected_method!r})."
+                )
+            if rep not in validated_policy["active_representations"]:
+                raise ValueError(
+                    f"Representação '{rep}' em 'variant_binding' não está ativa em "
+                    f"'site_encoding_policy.active_representations' de '{source_name}'."
+                )
+            if mode not in validated_policy["encoding_modes"]:
+                raise ValueError(
+                    f"Modo '{mode}' em 'variant_binding' não está ativo em "
+                    f"'site_encoding_policy.encoding_modes' de '{source_name}'."
+                )
+            if int(k_val) != int(validated_policy["k_values"][str(rep)]):
+                raise ValueError(
+                    f"K em 'variant_binding' ({k_val}) diverge de "
+                    f"'site_encoding_policy.k_values[{rep!r}]' ({validated_policy['k_values'][str(rep)]}) "
+                    f"em '{source_name}'."
+                )
 
     proto = binding.get("split_protocol")
     required_proto = {
@@ -4130,12 +4313,12 @@ def build_model_binding(
     variant_id: str | None = None,
     cluster_col: str | None = None,
 ) -> dict[str, Any]:
-    """Cria metadados de vínculo ``v6`` entre um modelo e o ``ExperimentContext``.
+    """Cria metadados de vínculo ``v7`` entre um modelo e o ``ExperimentContext``.
 
     Parâmetros
     ----------
     context:
-        Contexto experimental ``v6`` validado.
+        Contexto experimental ``v7`` validado.
     variant_id:
         Identificador canônico da variante de codificação (ou ``None``/``'none'``
         para o modelo baseline).
@@ -4146,7 +4329,7 @@ def build_model_binding(
     -------
     dict[str, Any]
         Dicionário pronto para serialização em ``.meta.json`` sob o esquema
-        ``psa_v2_model_binding_v6``.
+        ``psa_v2_model_binding_v7``.
 
     Exceções
     --------
@@ -4170,17 +4353,28 @@ def build_model_binding(
                 f"{resolved_variant_id!r}."
             )
         spec = context.site_encoding_specs[resolved_variant_id]
-        rep = spec.representation
-        meta = context.representations[rep]
-        variant_binding = {
-            "variant_id": spec.variant_id,
-            "encoding_mode": spec.encoding_mode,
-            "representation": spec.representation,
-            "feature_cols": list(spec.feature_cols),
-            "is_categorical": bool(spec.is_categorical),
-            "k": int(context.site_encoding_policy["k_values"][rep]),
-            "profile_method": str(meta["profile_method"]),
-        }
+        if resolved_variant_id == SOIL_CLASS_VARIANT_ID:
+            variant_binding = {
+                "variant_id": spec.variant_id,
+                "encoding_mode": spec.encoding_mode,
+                "representation": spec.representation,
+                "feature_cols": list(spec.feature_cols),
+                "is_categorical": bool(spec.is_categorical),
+                "k": None,
+                "profile_method": REPORTED_SOIL_TAXONOMY_VERSION,
+            }
+        else:
+            rep = spec.representation
+            meta = context.representations[rep]
+            variant_binding = {
+                "variant_id": spec.variant_id,
+                "encoding_mode": spec.encoding_mode,
+                "representation": spec.representation,
+                "feature_cols": list(spec.feature_cols),
+                "is_categorical": bool(spec.is_categorical),
+                "k": int(context.site_encoding_policy["k_values"][rep]),
+                "profile_method": str(meta["profile_method"]),
+            }
 
     return {
         "binding_schema_version": MODEL_BINDING_SCHEMA_VERSION,
@@ -4204,14 +4398,14 @@ def validate_model_binding(
     expected_variant_id: str | None = None,
     expected_cluster_col: str | None = None,
 ) -> None:
-    """Valida se o vínculo ``v6`` de um modelo é compatível com ``context``.
+    """Valida se o vínculo ``v7`` de um modelo é compatível com ``context``.
 
     Parâmetros
     ----------
     binding:
         Dicionário de vínculo ``.meta.json`` carregado.
     context:
-        Contexto experimental ``v6`` de referência.
+        Contexto experimental ``v7`` de referência.
     expected_variant_id:
         Variante esperada para o pipeline carregado (quando informada, exige
         correspondência exata com ``binding['variant_id']``).
@@ -4321,14 +4515,19 @@ def validate_model_binding(
             )
         vb = binding.get("variant_binding") or {}
         spec = context.site_encoding_specs[bound_variant_id]
-        ctx_rep = context.representations[spec.representation]
+        if bound_variant_id == SOIL_CLASS_VARIANT_ID:
+            expected_k: int | None = None
+            expected_method = REPORTED_SOIL_TAXONOMY_VERSION
+        else:
+            expected_k = int(context.site_encoding_policy["k_values"][spec.representation])
+            expected_method = context.representations[spec.representation].get("profile_method")
         if (
             vb.get("encoding_mode") != spec.encoding_mode
             or vb.get("representation") != spec.representation
             or tuple(vb.get("feature_cols", ())) != spec.feature_cols
             or vb.get("is_categorical") is not spec.is_categorical
-            or int(vb.get("k", -1)) != int(context.site_encoding_policy["k_values"][spec.representation])
-            or vb.get("profile_method") != ctx_rep.get("profile_method")
+            or vb.get("k") != expected_k
+            or vb.get("profile_method") != expected_method
         ):
             raise ValueError(
                 f"Configuração de 'variant_binding' incompatível para '{bound_variant_id}' "

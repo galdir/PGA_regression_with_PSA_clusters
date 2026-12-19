@@ -120,7 +120,7 @@ def test_persistence_seam1_roundtrip_preserves_split_hashes_profiles_and_maps(
 
     import config
 
-    assert reloaded.schema_version == "psa_v2_experiment_context_v6"
+    assert reloaded.schema_version == "psa_v2_experiment_context_v7"
     assert reloaded.publication_version == "v0005"
     assert reloaded.analysis_magnitude_column == "gcmt_mw"
     assert reloaded.model_num_features == config.V2_MODEL_NUM_FEATURES
@@ -280,6 +280,7 @@ def _recompute_manifest_hash(context_dir: Path, manifest_payload: dict[str, Any]
         "model_num_features": list(manifest_payload["model_num_features"]),
         "outlier_features": list(manifest_payload["outlier_features"]),
         "site_encoding_policy": manifest_payload["site_encoding_policy"],
+        "reported_soil_policy": manifest_payload["reported_soil_policy"],
         "input_hashes": dict(sorted(manifest_payload["input_hashes"].items())),
         "config": manifest_payload["config"],
         "period_grid": [float(p) for p in manifest_payload["period_grid"]],
@@ -624,7 +625,7 @@ def test_persistence_seam1_rejects_legacy_context_removed_param_and_tampering(
     support_df.to_csv(support_path, index_label="period_s")
     with pytest.raises(ValueError, match="context_hash"):
         load_experiment_context(context_dir)
-    assert original_payload["schema_version"] == "psa_v2_experiment_context_v6"
+    assert original_payload["schema_version"] == "psa_v2_experiment_context_v7"
 
 
 def test_persistence_seam2_trace_contributing_records_from_hashes_and_mask(
@@ -779,8 +780,8 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
     }
 
     baseline_binding = build_model_binding(reloaded, cluster_col=None)
-    assert baseline_binding["binding_schema_version"] == "psa_v2_model_binding_v6"
-    assert baseline_binding["context_schema_version"] == "psa_v2_experiment_context_v6"
+    assert baseline_binding["binding_schema_version"] == "psa_v2_model_binding_v7"
+    assert baseline_binding["context_schema_version"] == "psa_v2_experiment_context_v7"
     assert baseline_binding["site_encoding_policy"] == expected_policy
     assert baseline_binding["variant_id"] is None
     assert baseline_binding["variant_binding"] is None
@@ -792,8 +793,8 @@ def test_persistence_seam4_model_binding_compatibility_and_legacy_rejection(
 
     binding = build_model_binding(reloaded, cluster_col="clusters_spectral_means")
     env = reloaded.split["split_info"]["magnitude_envelope"]
-    assert binding["binding_schema_version"] == "psa_v2_model_binding_v6"
-    assert binding["context_schema_version"] == "psa_v2_experiment_context_v6"
+    assert binding["binding_schema_version"] == "psa_v2_model_binding_v7"
+    assert binding["context_schema_version"] == "psa_v2_experiment_context_v7"
     assert binding["model_num_features"] == config.V2_MODEL_NUM_FEATURES
     assert binding["site_encoding_policy"] == expected_policy
     assert binding["variant_binding"]["profile_method"] == "gmpe_ols_s2s_residual"
@@ -1006,16 +1007,16 @@ def test_persistence_existing_v4_scientific_results_preserved_readonly_and_rejec
 
     manifest_path = context_dir / "experiment_context.json"
     schema_version = json.loads(manifest_path.read_text(encoding="utf-8")).get("schema_version")
-    if schema_version == "psa_v2_experiment_context_v6":
+    if schema_version == "psa_v2_experiment_context_v7":
         loaded_ctx = load_experiment_context(context_dir)
-        assert loaded_ctx.schema_version == "psa_v2_experiment_context_v6"
+        assert loaded_ctx.schema_version == "psa_v2_experiment_context_v7"
         loaded_pipes = load_pipelines(pipelines_dir, require_binding=True)
         assert loaded_pipes
     else:
-        with pytest.raises(ValueError, match="psa_v2_experiment_context_v[345]|incompatível|v6"):
+        with pytest.raises(ValueError, match="psa_v2_experiment_context_v[3456]|incompatível|v7"):
             load_experiment_context(context_dir)
 
-        with pytest.raises(ValueError, match="psa_v2_model_binding_v[345]|incompatível|v6"):
+        with pytest.raises(ValueError, match="psa_v2_model_binding_v[3456]|incompatível|v7"):
             load_pipelines(pipelines_dir, require_binding=True)
 
     hashes_after = {
@@ -1058,7 +1059,7 @@ def test_persistence_use_lof_roundtrip_tampering_and_v5_backcompat(tmp_path: Pat
     ctx_off = save_experiment_context(prepared_off, dir_off)
     reloaded_off = load_experiment_context(dir_off)
 
-    assert reloaded_off.schema_version == "psa_v2_experiment_context_v6"
+    assert reloaded_off.schema_version == "psa_v2_experiment_context_v7"
     assert reloaded_off.config["use_lof"] is False
     assert reloaded_off.history_policy["lof_applied_to"] == "none"
     assert reloaded_off.split["lof_removed_record_ids"] == []
@@ -1072,7 +1073,7 @@ def test_persistence_use_lof_roundtrip_tampering_and_v5_backcompat(tmp_path: Pat
     pd.testing.assert_frame_equal(reloaded_off.support_counts, ctx_on.support_counts)
 
     binding_off = build_model_binding(reloaded_off, cluster_col="clusters_spectral_means")
-    assert binding_off["binding_schema_version"] == "psa_v2_model_binding_v6"
+    assert binding_off["binding_schema_version"] == "psa_v2_model_binding_v7"
 
     def _recompute_hash_and_write(manifest_path: Path, payload: dict[str, Any], ctx_ref) -> None:
         representations_clean = {
@@ -1086,6 +1087,7 @@ def test_persistence_use_lof_roundtrip_tampering_and_v5_backcompat(tmp_path: Pat
             model_num_features=payload["model_num_features"],
             outlier_features=payload["outlier_features"],
             site_encoding_policy=payload["site_encoding_policy"],
+            reported_soil_policy=payload["reported_soil_policy"],
             input_hashes=payload["input_hashes"],
             config_payload=payload["config"],
             period_grid=payload["period_grid"],

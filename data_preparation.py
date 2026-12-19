@@ -146,9 +146,10 @@ Política de contrato, limites e falhas
   ausência de comprovação do ótimo global levantam ``RuntimeError``.
 - **Persistência, rastreabilidade e vínculo de modelos**:
   ``save_experiment_context`` grava ``experiment_context.json`` (esquema
-  ``psa_v2_experiment_context_v6``, ``context_hash``, publicação, ``gcmt_mw``,
+  ``psa_v2_experiment_context_v7``, ``context_hash``, publicação, ``gcmt_mw``,
   ``model_num_features``, ``outlier_features``, ``site_encoding_policy``,
-  bloco ``site_encodings`` com ``site_encoding_specs``, mapas das três
+  bloco ``site_encodings`` com ``site_encoding_specs``, ``reported_soil_policy``,
+  mapas das três
   codificações e ``wpca_explained_variance``, hashes dos 7 insumos, configuração
   sem ``test_event_count``, grade, política de histórico, split pré/pós-LOF com
   protocolo ``known_stations_mw_stratified_v3`` e versão ``3.0``,
@@ -159,7 +160,7 @@ Política de contrato, limites e falhas
   ``profile_method``, ``K`` e semente), ``support_counts.csv`` e
   ``profile_<representacao>.csv`` apenas para os três perfis ativos.
   ``load_experiment_context`` verifica integridade por ``context_hash`` e
-  rejeita contextos anteriores (``psa_v2_experiment_context_v1`` a ``v5``),
+  rejeita contextos anteriores (``psa_v2_experiment_context_v1`` a ``v6``),
   ``test_event_count``, ``spectral_vert_means`` ou metadados adulterados
   (inclusive ``model_num_features`` / ``outlier_features`` /
   ``site_encoding_policy`` / ``site_encodings`` mesmo quando ``context_hash``
@@ -170,11 +171,11 @@ Política de contrato, limites e falhas
   ``hard_kmeans``) atribui codificações a estações conhecidas sem exigir PSA e
   falha com ``ValueError`` para estação desconhecida ou variante inexistente.
   ``save_pipelines`` / ``load_pipelines`` (``evaluation.py``) vinculam modelos via
-  ``.meta.json`` (esquema ``psa_v2_model_binding_v6`` com identidade,
+  ``.meta.json`` (esquema ``psa_v2_model_binding_v7`` com identidade,
   ``model_num_features``, ``site_encoding_policy``, ``variant_id``,
   ``variant_binding``, parâmetros do protocolo de split,
   ``magnitude_envelope_policy`` e ``train_pre_lof_mw_range``) e rejeitam
-  artefatos de protocolos anteriores (``psa_v2_model_binding_v1`` a ``v5``),
+  artefatos de protocolos anteriores (``psa_v2_model_binding_v1`` a ``v6``),
   vínculos incompatíveis ou produtos históricos sem vínculo (como os artefatos
   legados em ``paper_1_results_revised/``) com orientação explícita.
 """

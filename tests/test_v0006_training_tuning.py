@@ -316,9 +316,9 @@ def test_training_v6_outputs_residual_csv_bootstrap_csv_and_reloads_strictly(tmp
     assert len(boot_df) == len(selected_variants)
     assert set(boot_df["baseline_model"]) == {"Base Surrogate"}
 
-    # Vínculo v6 salvo e recarregável estritamente
+    # Vínculo v7 salvo e recarregável estritamente
     meta = json.loads((pipelines_dir / "Surrogate with PSA wpca_spectral_means.meta.json").read_text(encoding="utf-8"))
-    assert meta["binding_schema_version"] == "psa_v2_model_binding_v6"
+    assert meta["binding_schema_version"] == "psa_v2_model_binding_v7"
     assert meta["variant_binding"]["variant_id"] == "wpca_spectral_means"
     assert meta["variant_binding"]["encoding_mode"] == "wpca"
 

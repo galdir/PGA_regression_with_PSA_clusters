@@ -414,6 +414,7 @@ def _make_pga_row(
     depth: float = 12.0,
     hypocentral: float = 51.4,
     epicentral: float = 50.0,
+    soil_type: str = "ROCA",
 ) -> dict[str, Any]:
     return {
         "record_id": record_id,
@@ -425,6 +426,7 @@ def _make_pga_row(
         "gcmt_mw": gcmt_mw,
         "station_key": station_key,
         "file": file_name,
+        "soil_type": soil_type,
         "peak_ground_acceleration": pga,
         "depth": depth,
         "latitude": 17.0,

@@ -23,10 +23,10 @@ Pré-requisitos e entradas
   ``data_preparation.py`` (e o ADR 0004) para detalhes do protocolo, restrições
   e critérios lexicográficos.
 - Os caminhos de salvamento e carregamento vinculam os modelos ao
-  ``ExperimentContext`` (esquemas ``psa_v2_experiment_context_v6`` e
-  ``psa_v2_model_binding_v6`` em ``.meta.json``, registrando
+  ``ExperimentContext`` (esquemas ``psa_v2_experiment_context_v7`` e
+  ``psa_v2_model_binding_v7`` em ``.meta.json``, registrando
   ``model_num_features`` com as 5 features GMPE, ``site_encoding_policy`` e
-  ``variant_binding``) e rejeitam artefatos antigos (``v1``–``v5``) ou
+  ``variant_binding``) e rejeitam artefatos antigos (``v1``–``v6``) ou
   incompatíveis gerados sob outro experimento, protocolo, conjunto de features,
   política de codificação espectral, magnitude ou split.
 

@@ -12,7 +12,7 @@ from tensorflow.keras.models import load_model
 
 import config
 from psa_v2 import (
-    VARIANT_ID_TO_REP_MODE,
+    CANONICAL_SITE_VARIANT_IDS,
     ExperimentContext,
     build_model_binding,
     validate_binding_structure,
@@ -466,7 +466,7 @@ def model_experiment(train_set: pd.DataFrame, test_set: pd.DataFrame, pipeline, 
 
 def _infer_variant_id_from_pipeline_name(pipeline_name: str) -> str | None:
     """Infere ``variant_id`` pelo casamento mais longo entre variantes canônicas."""
-    for vid in sorted(VARIANT_ID_TO_REP_MODE.keys(), key=len, reverse=True):
+    for vid in sorted(CANONICAL_SITE_VARIANT_IDS, key=len, reverse=True):
         if vid in pipeline_name:
             return vid
     return None
@@ -500,7 +500,7 @@ def save_pipelines(
 
     Lida especificamente com a separação do modelo Keras (DNN) do joblib e,
     quando ``experiment_context`` é informado, grava ``<nome>.meta.json`` com
-    o vínculo ``v6`` do experimento, magnitude e codificação espectral. O
+    o vínculo ``v7`` do experimento, magnitude e codificação de sítio. O
     parâmetro opcional ``pipeline_variant_ids`` (ou o alias legado
     ``pipeline_cluster_cols``) mapeia ``pipeline_name -> variant_id`` (ou
     ``None`` no baseline); quando omitido, infere ``variant_id`` pelo
@@ -556,7 +556,7 @@ def load_pipelines(
 
     Reconstroi pipelines de Deep Neural Network associando o arquivo ``.keras``
     ao ``.joblib``. Quando ``require_binding=True`` ou ``experiment_context`` é
-    informado, exige o arquivo de vínculo ``.meta.json`` (esquema ``v6``) e
+    informado, exige o arquivo de vínculo ``.meta.json`` (esquema ``v7``) e
     valida compatibilidade usando ``pipeline_variant_ids`` (ou inferência pelo
     casamento mais longo quando omitido), rejeitando artefatos históricos sem
     vínculo com orientação clara.

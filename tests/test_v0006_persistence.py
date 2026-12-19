@@ -38,6 +38,7 @@ def _recompute_v6_hash(manifest_path: Path, payload: dict[str, Any], ctx_ref: An
         model_num_features=payload["model_num_features"],
         outlier_features=payload["outlier_features"],
         site_encoding_policy=payload["site_encoding_policy"],
+        reported_soil_policy=payload["reported_soil_policy"],
         input_hashes=payload["input_hashes"],
         config_payload=payload["config"],
         period_grid=payload["period_grid"],
@@ -73,8 +74,8 @@ def test_v6_context_roundtrip_and_assign_site_encodings_without_psa(tmp_path: Pa
     assert saved_direct.context_hash == saved.context_hash
     assert reloaded_direct.context_hash == saved.context_hash
 
-    assert saved.schema_version == "psa_v2_experiment_context_v6"
-    assert reloaded.schema_version == "psa_v2_experiment_context_v6"
+    assert saved.schema_version == "psa_v2_experiment_context_v7"
+    assert reloaded.schema_version == "psa_v2_experiment_context_v7"
     assert reloaded.context_hash == saved.context_hash
 
     policy = reloaded.site_encoding_policy
@@ -92,8 +93,8 @@ def test_v6_context_roundtrip_and_assign_site_encodings_without_psa(tmp_path: Pa
     assert policy["wpca_n_components_policy"] == "match_optimal_k"
     assert policy["wpca_sign_policy"] == "max_abs_loading_positive"
 
-    assert len(reloaded.site_encoding_specs) == 9
-    assert len(reloaded.site_encoding_maps) == 9
+    assert len(reloaded.site_encoding_specs) == 10
+    assert len(reloaded.site_encoding_maps) == 10
     assert reloaded.wpca_explained_variance == prepared.wpca_explained_variance
 
     # Apenas os três perfis ativos no disco
@@ -117,7 +118,9 @@ def test_v6_context_roundtrip_and_assign_site_encodings_without_psa(tmp_path: Pa
     for vid, spec in reloaded.site_encoding_specs.items():
         for col in spec.feature_cols:
             assert col in assigned_all.columns
-            if spec.is_categorical:
+            if spec.encoding_mode == "soil_class":
+                assert pd.api.types.is_string_dtype(assigned_all[col])
+            elif spec.is_categorical:
                 assert pd.api.types.is_integer_dtype(assigned_all[col])
             else:
                 assert assigned_all[col].dtype == np.float64
@@ -289,8 +292,8 @@ def test_v6_model_binding_save_load_pipelines_and_legacy_rejection(tmp_path: Pat
 
     # Verificar conteúdo de .meta.json para baseline e modos contínuos
     base_meta = json.loads((pipes_dir / "Dummy Baseline.meta.json").read_text(encoding="utf-8"))
-    assert base_meta["binding_schema_version"] == "psa_v2_model_binding_v6"
-    assert base_meta["context_schema_version"] == "psa_v2_experiment_context_v6"
+    assert base_meta["binding_schema_version"] == "psa_v2_model_binding_v7"
+    assert base_meta["context_schema_version"] == "psa_v2_experiment_context_v7"
     assert base_meta["variant_id"] is None
     assert base_meta["variant_binding"] is None
     assert "clustering_policy" not in base_meta

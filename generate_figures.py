@@ -20,7 +20,7 @@ Pré-requisitos e entradas
 - Shapefiles do México (``ne_110m_admin_0_countries.shp`` / ``.shx``) para os
   mapas geográficos.
 - Pipelines treinados vinculados ao ``ExperimentContext``
-  (``psa_v2_experiment_context_v6`` e ``psa_v2_model_binding_v6`` via
+  (``psa_v2_experiment_context_v7`` e ``psa_v2_model_binding_v7`` via
   ``.meta.json``) em ``config.TRAINED_PIPELINES_DIR`` para as figuras de
   regressão, simulação e comparação de codificações (Figuras 11, 12, 14, 15 e
   16), utilizando ``predict_linear_pga`` para normalizar a escala entre
